@@ -15,8 +15,28 @@ const baseURL = `https://github.com/${githubRepo}/releases/latest/download`;
 
 ensureCommand("gh");
 
-if (!existsSync(ipaPath)) {
+if (process.env.ALTSTORE_ALLOW_DIRTY !== "1") {
+  const dirtyFiles = commandOutput("git", ["status", "--porcelain"]);
+  if (dirtyFiles) {
+    console.error("Refusing to publish an AltStore release from a dirty worktree. Commit first or set ALTSTORE_ALLOW_DIRTY=1.");
+    process.exit(1);
+  }
+}
+
+if (process.env.ALTSTORE_ALLOW_UNPUSHED !== "1") {
+  const localHead = commandOutput("git", ["rev-parse", "HEAD"]);
+  const remoteMain = commandOutput("gh", ["api", `repos/${githubRepo}/commits/main`, "--jq", ".sha"]);
+  if (!localHead || localHead !== remoteMain) {
+    console.error("Refusing to publish: local HEAD does not match GitHub main. Push first or set ALTSTORE_ALLOW_UNPUSHED=1.");
+    process.exit(1);
+  }
+}
+
+if (process.env.ALTSTORE_SKIP_BUILD !== "1") {
   run("npm", ["run", "altstore:ipa"]);
+} else if (!existsSync(ipaPath)) {
+  console.error(`ALTSTORE_SKIP_BUILD=1 was set, but no IPA exists at ${ipaPath}`);
+  process.exit(1);
 }
 
 run("node", ["scripts/generate-altstore-source.mjs"], {
@@ -89,6 +109,14 @@ function commandSucceeds(command, args) {
   } catch {
     return false;
   }
+}
+
+function commandOutput(command, args) {
+  return execFileSync(command, args, {
+    cwd: repoRoot,
+    encoding: "utf8",
+    env: process.env,
+  }).trim();
 }
 
 function ensureCommand(command) {

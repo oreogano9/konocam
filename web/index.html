@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <title>Disposable Camera Editor</title>
+    <title>KONO CAM</title>
     <link rel="icon" href="data:," />
     <link rel="stylesheet" href="./styles.css" />
   </head>
@@ -74,6 +74,7 @@
             <button id="gallerySettingsButton" type="button">Settings</button>
           </div>
         </div>
+        <output class="gallery-cloud-sync-progress" id="galleryCloudSyncProgress" hidden></output>
         <div class="gallery-selection-bar" id="gallerySelectionBar" hidden>
           <p id="gallerySelectionCount">0 images selected</p>
           <div>
@@ -119,7 +120,7 @@
             <input id="galleryTwoColumnToggle" type="checkbox" />
             <span>Compact gallery grid</span>
           </label>
-          <label class="select-control">
+          <label class="select-control android-unsupported-moving-settings">
             Gallery images
             <select id="galleryDisplayLimitSelect">
               <option value="default">Default - 30</option>
@@ -169,11 +170,10 @@
             Long press shutter
             <select id="shutterLongPressActionSelect">
               <option value="gif">GIF mode</option>
-              <option value="video">Video mode</option>
-              <option value="focus">Out of focus mode</option>
+              <option value="focus">Focus then take photo</option>
             </select>
           </label>
-          <div class="settings-subpanel" id="gifLongPressSettings">
+          <div class="settings-subpanel android-unsupported-moving-settings" id="gifLongPressSettings">
             <label class="select-control">
               GIF timing
               <select id="gifDurationSelect">
@@ -216,7 +216,7 @@
             <div id="effectsRoot"></div>
           </section>
 
-          <section class="effects-panel" aria-label="Spektra Grain">
+          <section class="effects-panel android-unsupported-spektra-settings" aria-label="Spektra Grain">
             <div class="effects-panel__header">
               <h2>Spektra Grain</h2>
             </div>
@@ -225,8 +225,29 @@
 
           <button class="copy-settings-button" id="copySettingsButton" type="button">Copy settings</button>
 
+          <section class="effects-panel android-cloud-sync-settings" aria-label="KONO Cloud Sync">
+            <div class="effects-panel__header">
+              <h2>KONO Cloud Sync</h2>
+              <p>Uploads originals, developed photos, thumbnails, and editable recipes only while Gallery is open or the app is in the background.</p>
+            </div>
+            <label class="settings-toggle">
+              <input id="cloudSyncEnabledToggle" type="checkbox" />
+              <span>Enable cloud sync</span>
+            </label>
+            <label class="select-control">S3 bucket<input id="cloudSyncBucketInput" type="text" value="konrad-photo-portfolio-082237395700-eu-west-3-an" autocomplete="off" /></label>
+            <label class="select-control">AWS region<input id="cloudSyncRegionInput" type="text" value="eu-west-3" autocomplete="off" /></label>
+            <label class="select-control">Object prefix<input id="cloudSyncPrefixInput" type="text" value="albums/KONO CAM/" autocomplete="off" /></label>
+            <label class="select-control">Access key<input id="cloudSyncAccessKeyInput" type="text" autocomplete="off" autocapitalize="off" /></label>
+            <label class="select-control">Secret access key<input id="cloudSyncSecretKeyInput" type="password" autocomplete="new-password" /></label>
+            <label class="select-control">Session token (optional)<input id="cloudSyncSessionTokenInput" type="password" autocomplete="off" /></label>
+            <p class="cloud-sync-warning">Use a bucket-restricted key. Never use an AWS root key. The secret is encrypted with Android Keystore and is not included in debug reports.</p>
+            <button class="copy-settings-button" id="cloudSyncSaveButton" type="button">Save cloud settings</button>
+            <output class="cloud-sync-status" id="cloudSyncStatus">Cloud sync is off.</output>
+          </section>
+
           <details class="debug-panel" open>
             <summary>Debug report</summary>
+            <output id="hardwareShutterDebugCode" class="hardware-shutter-debug-code">Red button: no event recorded yet.</output>
             <div class="debug-panel__actions">
               <button id="refreshDebugButton" type="button">Refresh</button>
               <button id="copyDebugButton" type="button">Copy</button>

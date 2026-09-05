@@ -4,6 +4,7 @@ nomo-decompiled-local/
 node_modules/
 ios/App/DerivedData/
 dist/altstore/
+dist/android/
 output/
 **/xcuserdata/
 *.xcuserstate

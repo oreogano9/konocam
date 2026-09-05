@@ -30,6 +30,16 @@ const intensityValue = document.querySelector("#intensityValue");
 const effectsRoot = document.querySelector("#effectsRoot");
 const importedEffectsRoot = document.querySelector("#importedEffectsRoot");
 const copySettingsButton = document.querySelector("#copySettingsButton");
+const cloudSyncEnabledToggle = document.querySelector("#cloudSyncEnabledToggle");
+const cloudSyncBucketInput = document.querySelector("#cloudSyncBucketInput");
+const cloudSyncRegionInput = document.querySelector("#cloudSyncRegionInput");
+const cloudSyncPrefixInput = document.querySelector("#cloudSyncPrefixInput");
+const cloudSyncAccessKeyInput = document.querySelector("#cloudSyncAccessKeyInput");
+const cloudSyncSecretKeyInput = document.querySelector("#cloudSyncSecretKeyInput");
+const cloudSyncSessionTokenInput = document.querySelector("#cloudSyncSessionTokenInput");
+const cloudSyncSaveButton = document.querySelector("#cloudSyncSaveButton");
+const cloudSyncStatus = document.querySelector("#cloudSyncStatus");
+const galleryCloudSyncProgress = document.querySelector("#galleryCloudSyncProgress");
 const mobileGallery = document.querySelector("#mobileGallery");
 const galleryGrid = document.querySelector("#galleryGrid");
 const galleryEmpty = document.querySelector("#galleryEmpty");
@@ -70,6 +80,7 @@ const levelZoneSelect = document.querySelector("#levelZoneSelect");
 const refreshDebugButton = document.querySelector("#refreshDebugButton");
 const copyDebugButton = document.querySelector("#copyDebugButton");
 const debugReport = document.querySelector("#debugReport");
+const hardwareShutterDebugCode = document.querySelector("#hardwareShutterDebugCode");
 const settingsGalleryButton = document.querySelector("#settingsGalleryButton");
 const startCameraButton = document.querySelector("#startCameraButton");
 const capturePhotoButton = document.querySelector("#capturePhotoButton");
@@ -135,6 +146,7 @@ const GIF_DURATION_STORAGE_KEY = "analoguecam-gif-duration";
 const GIF_BOOMERANG_STORAGE_KEY = "analoguecam-gif-boomerang";
 const FOCUS_DISTANCE_STORAGE_KEY = "analoguecam-focus-distance";
 const DEBUG_HISTORY_STORAGE_KEY = "analoguecam-debug-history";
+let debugPersistTimer = null;
 const CAMERA_PERMISSION_GRANTED = "granted";
 const CAMERA_PERMISSION_DENIED = "denied";
 const CAMERA_PREVIEW_MAX_SIDE = 480;
@@ -145,17 +157,23 @@ const GALLERY_RENDER_BATCH_SIZE = 30;
 const GALLERY_DISPLAY_LIMIT_VALUES = new Set(["default", "double", "quad", "infinite"]);
 const GALLERY_VIRTUAL_MIN_ITEMS = 90;
 const GALLERY_VIRTUAL_OVERSCAN_ROWS = 4;
-const GALLERY_METADATA_WINDOW_SIZE = 240;
 const GALLERY_THUMBNAIL_ASPECT_RATIO = 0.72;
 const GALLERY_GRID_ROW_HEIGHT = 6;
 const GALLERY_THUMBNAIL_PRELOAD_ROWS = 5;
 const GALLERY_THUMBNAIL_PRELOAD_MAX = 48;
+const GALLERY_ANDROID_BACKGROUND_PRELOAD_MAX = 12;
+const GALLERY_ANDROID_THUMBNAIL_LOADS = 2;
 const GALLERY_THUMBNAIL_MAX_SIDE = 480;
 const GALLERY_THUMBNAIL_QUALITY = 0.76;
 const CAMERA_GALLERY_TRANSITION_MS = 190;
-const CAMERA_GALLERY_KEEP_WARM_MS = 3200;
+const CAMERA_GALLERY_KEEP_WARM_MS = 1200;
 const GALLERY_CAMERA_RETURN_MAX_WAIT_MS = 900;
+const APP_UI_REVEAL_TIMEOUT_MS = 4000;
+const NATIVE_CAMERA_START_TIMEOUT_MS = 6000;
+const NATIVE_CAMERA_RETRY_DELAY_MS = 450;
+const NATIVE_CAMERA_START_MAX_RETRIES = 2;
 const GALLERY_CAMERA_PREWARM_DISTANCE = 72;
+let appUiRevealFallbackTimer = 0;
 const DEBUG_EVENT_LIMIT = 220;
 const MOBILE_CAPTURE_WIDTH = 2688;
 const MOBILE_CAPTURE_HEIGHT = 4032;
@@ -167,7 +185,12 @@ const USE_WEB_FILTERED_CAMERA_PREVIEW = false;
 const CAMERA_PREVIEW_MIN_FRAME_INTERVAL_MS = 66;
 const CAMERA_PREVIEW_SAVE_MIN_FRAME_INTERVAL_MS = 220;
 const RANDOM_CAMERA_FILENAME = "__random-camera__";
-const MAX_PENDING_SHUTTER_CAPTURES = 4;
+const MAX_PENDING_SHUTTER_CAPTURES = 9;
+const MAX_CAMERA_SAVE_QUEUE_ITEMS = 6;
+const MAX_CAMERA_SAVE_QUEUE_BYTES = 96 * 1024 * 1024;
+const CAMERA_SAVE_PROCESS_DELAY_MS = 120;
+const CAMERA_SAVE_RETRY_DELAY_MS = 900;
+const MAX_CAMERA_SAVE_RETRIES = 3;
 const CAMERA_CROP_MODES = [
   { label: "28", factor: 1 },
   { label: "35", factor: 35 / 28 },
@@ -182,7 +205,7 @@ const CAMERA_EFFECT_DEFAULT_OVERRIDES = {
 const DEFAULT_NOMO_GRAIN_VALUE = 10;
 const LEVEL_ZONE_VALUES = new Set(["precise", "normal", "wide"]);
 const THEME_VALUES = new Set(["system", "light", "dark"]);
-const SHUTTER_LONG_PRESS_ACTION_VALUES = new Set(["gif", "video", "focus"]);
+const SHUTTER_LONG_PRESS_ACTION_VALUES = new Set(["gif", "focus"]);
 const GIF_DURATION_VALUES = new Set(["0.5", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"]);
 const FOCUS_DISTANCE_VALUES = new Set(["closest", "far"]);
 const THEME_MEDIA_QUERY = window.matchMedia?.("(prefers-color-scheme: dark)");
@@ -190,10 +213,12 @@ const DEFAULT_ACCENT_COLOR = "#c28538";
 const ACCENT_SWATCH_VALUES = new Set(["#c28538", "#d56642", "#7f9a76", "#6f92a8", "#b66f8d"]);
 const JPEG_EXPORT_QUALITY = 0.98;
 const SHUTTER_LONG_PRESS_MS = 520;
+const FOCUS_CAPTURE_SETTLE_MS = 100;
 const GIF_CAPTURE_FPS = 15;
 const GIF_CAPTURE_MAX_SIDE = 960;
-const VIDEO_CAPTURE_FPS = 12;
-const VIDEO_CAPTURE_MAX_SIDE = 960;
+const ANDROID_GIF_CAPTURE_MAX_SIDE = 720;
+const VIDEO_CAPTURE_FPS = 30;
+const VIDEO_CAPTURE_MAX_SIDE = 1920;
 const COLOR_MATRIX = new Float32Array([
   0.24, 0.68, 0.08, 0.0,
   0.24, 0.68, 0.08, 0.0,
@@ -282,16 +307,20 @@ const state = {
   nativeCameraActive: false,
   nativeCameraReady: false,
   nativeCameraPreviewSize: { width: MOBILE_CAPTURE_WIDTH, height: MOBILE_CAPTURE_HEIGHT },
+  nativePhotoMaxSide: MOBILE_SAVE_MAX_SIDE,
   nativePreviewRectLastGood: null,
   cameraAnimationFrame: 0,
   lastLiveRenderAt: 0,
   cameraAutostartAttempted: false,
+  cameraStartupRetryCount: 0,
+  cameraStartupRetryTimer: 0,
   cameraForceOpenUntilStarted: isMobileView(),
   cameraCaptureInProgress: false,
   gifCaptureInProgress: false,
   videoCaptureInProgress: false,
   videoNativeRecordingActive: false,
   videoCaptureStartPromise: null,
+  videoCaptureStopPromise: null,
   videoCaptureStopPending: false,
   cameraPendingCaptureCount: 0,
   cameraPendingDrainScheduled: false,
@@ -317,6 +346,7 @@ const state = {
   cameraTorchSupported: false,
   cameraFacingMode: "environment",
   cameraSwitching: false,
+  cameraSwitchToken: 0,
   cameraCropModeIndex: 0,
   cameraCropLastToggleAt: 0,
   cameraCropRenderTimer: 0,
@@ -325,12 +355,19 @@ const state = {
   cameraPreviewContext: null,
   webglContextLost: false,
   mobileSettingsOpen: false,
+  mobileSettingsReturnPage: "gallery",
   galleryDb: null,
   galleryReadyPromise: null,
   galleryLoadPromise: null,
   galleryLoaded: false,
   galleryPreloadScheduled: false,
   galleryPreloadImages: [],
+  galleryPreloadGeneration: 0,
+  galleryThumbnailObserver: null,
+  galleryThumbnailLoadGeneration: 0,
+  galleryThumbnailLoadQueue: [],
+  galleryThumbnailLoadsActive: 0,
+  galleryThumbnailActiveImages: new Set(),
   galleryItems: [],
   galleryObjectUrls: [],
   favoriteCameraObjectUrls: [],
@@ -357,12 +394,18 @@ const state = {
   legacyGalleryLoaded: false,
   nativeSpektraPendingListenerReady: false,
   nativePhotoSaveListenerReady: false,
+  nativePhotoCapturedListenerReady: false,
+  nativePhotoRecoveryListenerReady: false,
+  nativeAppResumeListenerReady: false,
+  nativeHardwareShutterDebugListenerReady: false,
+  nativeHardwareZoomListenerReady: false,
   selectedGalleryItem: null,
   selectedGalleryObjectUrl: "",
   selectedGalleryLoadToken: 0,
   galleryPresetPreviewObjectUrl: "",
   galleryPresetProcessing: false,
   galleryPresetRenderToken: 0,
+  galleryPresetRenderChain: Promise.resolve(),
   galleryPresetDraft: null,
   gallerySelectionMode: false,
   gallerySelectedItemKeys: new Set(),
@@ -374,9 +417,15 @@ const state = {
   shutterLongPressTimer: 0,
   shutterLongPressPointerId: null,
   shutterLongPressTriggered: false,
+  hardwareShutterLongPressTimer: 0,
+  hardwareShutterLongPressTriggered: false,
+  hardwareShutterPressActive: false,
+  hardwareShutterPressSource: "",
+  focusCaptureInProgress: false,
   shutterPointerHandled: false,
   cameraSaveQueue: [],
   cameraSaveProcessing: false,
+  cameraSaveActiveBytes: 0,
   nomoOverlayImages: null,
   overlayImageCache: new Map(),
   overlayImagePromises: new Map(),
@@ -659,6 +708,8 @@ function createEmptyDebugHistory() {
     lastVideoCapture: null,
     lastGalleryGifBoomerang: null,
     lastFocusLock: null,
+    lastHardwareShutterNative: null,
+    lastHardwareShutterResult: null,
   };
 }
 
@@ -693,6 +744,8 @@ function readStoredDebugHistory() {
 }
 
 function persistDebugHistory(debug = state?.debug) {
+  window.clearTimeout(debugPersistTimer);
+  debugPersistTimer = null;
   if (!debug) {
     return;
   }
@@ -725,6 +778,8 @@ function persistDebugHistory(debug = state?.debug) {
       lastVideoCapture: debug.lastVideoCapture ?? null,
       lastGalleryGifBoomerang: debug.lastGalleryGifBoomerang ?? null,
       lastFocusLock: debug.lastFocusLock ?? null,
+      lastHardwareShutterNative: debug.lastHardwareShutterNative ?? null,
+      lastHardwareShutterResult: debug.lastHardwareShutterResult ?? null,
     }));
   } catch {
     // Debug persistence is best-effort and must never block capture.
@@ -732,6 +787,14 @@ function persistDebugHistory(debug = state?.debug) {
 }
 
 async function main() {
+  armAppUiRevealFallback();
+  const androidPlatform = getNativePlatform() === "android";
+  document.documentElement.classList.toggle("android-platform", androidPlatform);
+  document.body.classList.toggle("android-platform", androidPlatform);
+  if (androidPlatform) {
+    state.importedEffects.spektraGrain.enabled = false;
+  }
+
   if (!gl) {
     emptyState.textContent = "This browser does not support WebGL2.";
     disableControls("WebGL2 unavailable.");
@@ -783,6 +846,27 @@ async function main() {
   }
 }
 
+function armAppUiRevealFallback() {
+  if (appUiRevealFallbackTimer) {
+    return;
+  }
+  appUiRevealFallbackTimer = window.setTimeout(() => {
+    appUiRevealFallbackTimer = 0;
+    if (!document.body.classList.contains("app-loading")) {
+      return;
+    }
+    debugEvent("startup:ui-reveal-timeout", {
+      cameraActive: state.cameraActive,
+      cameraStarting: state.cameraStarting,
+      nativeActive: state.nativeCameraActive,
+      nativeReady: state.nativeCameraReady,
+    });
+    state.cameraForceOpenUntilStarted = false;
+    updateMobileCameraState();
+    revealAppUi();
+  }, APP_UI_REVEAL_TIMEOUT_MS);
+}
+
 async function initializeApp() {
   setStatus("Loading NOMO filter metadata...");
   state.aesKey = await crypto.subtle.importKey("raw", NOMO_AES_KEY, "AES-CBC", false, ["decrypt"]);
@@ -801,6 +885,10 @@ async function initializeApp() {
 }
 
 function revealAppUi() {
+  if (appUiRevealFallbackTimer) {
+    window.clearTimeout(appUiRevealFallbackTimer);
+    appUiRevealFallbackTimer = 0;
+  }
   document.body.classList.remove("app-loading");
   appStartupSplash?.setAttribute("aria-hidden", "true");
   getNativeBridge()?.hideStartupSplash?.().catch((error) => console.error(error));
@@ -862,6 +950,9 @@ async function ensureCameraOverlayImages(filename, options = {}) {
 }
 
 function warmCaptureAssets(filename, reason = "background") {
+  if (document.visibilityState !== "visible") {
+    return Promise.resolve(false);
+  }
   if (!filename || filename === RANDOM_CAMERA_FILENAME || !state.filterMap.has(filename)) {
     return Promise.resolve(false);
   }
@@ -1257,6 +1348,10 @@ function renderEffectControls() {
 function renderImportedEffectControls() {
   importedEffectsRoot.innerHTML = "";
   state.importedEffectInputs.clear();
+  if (getNativePlatform() === "android") {
+    state.importedEffects.spektraGrain.enabled = false;
+    return;
+  }
 
   const card = document.createElement("div");
   card.className = "effect-card";
@@ -1630,6 +1725,9 @@ function writeStoredFocalLabel(value) {
 function readStoredShutterLongPressAction() {
   try {
     const value = window.localStorage.getItem(SHUTTER_LONG_PRESS_ACTION_STORAGE_KEY);
+    if (value === "video") {
+      return "focus";
+    }
     return SHUTTER_LONG_PRESS_ACTION_VALUES.has(value) ? value : "gif";
   } catch {
     return "gif";
@@ -1815,7 +1913,7 @@ function syncFocalLabelSetting() {
 
 function syncShutterLongPressSettings() {
   if (!SHUTTER_LONG_PRESS_ACTION_VALUES.has(state.shutterLongPressAction)) {
-    state.shutterLongPressAction = "gif";
+    state.shutterLongPressAction = state.shutterLongPressAction === "video" ? "focus" : "gif";
   }
   if (!GIF_DURATION_VALUES.has(state.gifDuration)) {
     state.gifDuration = "2";
@@ -2004,10 +2102,76 @@ function setupNativeHardwareShutter() {
     state.nativeHardwareShutterReady = true;
     const listenerPromise = nativeBridge.addListener?.("hardwareShutter", (event) => {
       debugEvent("hardware-shutter", event ?? { source: "volume" });
-      requestCameraCapture({ source: "hardware" });
+      const phase = event?.phase ?? "press";
+      const source = event?.source ?? "unknown";
+      const accepted = phase === "down"
+        ? beginHardwareShutterLongPress(source)
+        : phase === "up"
+          ? endHardwareShutterLongPress(source)
+          : phase === "cancel"
+            ? cancelHardwareShutterLongPress(source)
+            : requestCameraCapture({ source: `hardware:${source}` });
+      state.debug.lastHardwareShutterResult = {
+        at: new Date().toISOString(),
+        event: event ?? null,
+        phase,
+        accepted,
+        cameraActive: state.cameraActive,
+        nativeCameraActive: state.nativeCameraActive,
+        captureInProgress: state.cameraCaptureInProgress,
+        pendingCaptures: state.cameraPendingCaptureCount,
+      };
+      persistDebugHistory();
+      debugEvent("hardware-shutter:capture-request", state.debug.lastHardwareShutterResult);
+      syncHardwareShutterDebugCode();
     });
     listenerPromise?.catch?.((error) => {
       state.nativeHardwareShutterReady = false;
+      console.error(error);
+    });
+  }
+
+  if (!state.nativeHardwareShutterDebugListenerReady) {
+    state.nativeHardwareShutterDebugListenerReady = true;
+    const debugListenerPromise = nativeBridge.addListener?.("hardwareShutterDebug", (event) => {
+      state.debug.lastHardwareShutterNativeEvent = event ?? null;
+      debugEvent("hardware-shutter:native-debug", event ?? {});
+      syncHardwareShutterDebugCode();
+    });
+    debugListenerPromise?.catch?.((error) => {
+      state.nativeHardwareShutterDebugListenerReady = false;
+      console.error(error);
+    });
+  }
+
+  if (!state.nativeHardwareZoomListenerReady) {
+    state.nativeHardwareZoomListenerReady = true;
+    const zoomListenerPromise = nativeBridge.addListener?.("hardwareZoom", (event) => {
+      const changed = toggleCameraCropMode({ source: `hardware:${event?.source ?? "volumeUp"}` });
+      debugEvent("hardware-zoom", {
+        ...(event ?? {}),
+        changed,
+        mode: CAMERA_CROP_MODES[state.cameraCropModeIndex] ?? CAMERA_CROP_MODES[0],
+      });
+    });
+    zoomListenerPromise?.catch?.((error) => {
+      state.nativeHardwareZoomListenerReady = false;
+      console.error(error);
+    });
+  }
+
+  if (!state.nativeAppResumeListenerReady) {
+    state.nativeAppResumeListenerReady = true;
+    const resumeListenerPromise = nativeBridge.addListener?.("nativeAppResumed", (event) => {
+      debugEvent("native-app:resumed", event ?? {});
+      if (getNativePlatform() === "android" && event?.cameraActive === false) {
+        resetStaleNativeCameraState("native-resume");
+      }
+      prepareCameraModeForLifecycle("native-resume");
+      restoreCameraModeFromLifecycle("native-resume");
+    });
+    resumeListenerPromise?.catch?.((error) => {
+      state.nativeAppResumeListenerReady = false;
       console.error(error);
     });
   }
@@ -2017,12 +2181,211 @@ function setupNativeHardwareShutter() {
       if (result?.mode) {
         debugEvent("hardware-shutter:ready", { mode: result.mode });
       }
+      refreshNativeHardwareShutterDebug().catch(() => {});
     })
     .catch((error) => console.error(error));
 }
 
+async function setupNativeCloudSyncSettings() {
+  const nativeBridge = getNativeBridge();
+  if (getNativePlatform() !== "android" || !nativeBridge?.getCloudSyncStatus) {
+    return;
+  }
+  const inputs = [cloudSyncBucketInput, cloudSyncRegionInput, cloudSyncPrefixInput,
+    cloudSyncAccessKeyInput, cloudSyncSessionTokenInput, cloudSyncSecretKeyInput];
+  const before = inputs.map(input => input.value);
+  const enabledBefore = cloudSyncEnabledToggle.checked;
+  try {
+    const status = await nativeBridge.getCloudSyncStatus();
+    if (inputs.some((input, index) => input.value !== before[index])
+      || cloudSyncEnabledToggle.checked !== enabledBefore) {
+      updateCloudSyncStatus(status);
+      return;
+    }
+    cloudSyncEnabledToggle.checked = Boolean(status?.enabled);
+    cloudSyncBucketInput.value = status?.bucket ?? "konrad-photo-portfolio-082237395700-eu-west-3-an";
+    cloudSyncRegionInput.value = status?.region ?? "eu-west-3";
+    cloudSyncPrefixInput.value = status?.prefix ?? "albums/KONO CAM/";
+    cloudSyncAccessKeyInput.value = status?.accessKey ?? "";
+    cloudSyncSessionTokenInput.value = "";
+    cloudSyncSessionTokenInput.placeholder = status?.hasSessionToken ? "Stored securely; leave blank to keep" : "Optional";
+    cloudSyncSecretKeyInput.value = "";
+    cloudSyncSecretKeyInput.placeholder = status?.hasSecret ? "Stored securely; leave blank to keep" : "Required";
+    cloudSyncSessionTokenInput.value = "";
+    cloudSyncSessionTokenInput.placeholder = status?.hasSessionToken ? "Stored securely; leave blank to keep" : "Optional";
+    updateCloudSyncStatus(status);
+  } catch (error) {
+    console.error(error);
+    if (cloudSyncStatus) cloudSyncStatus.textContent = "Cloud sync status is unavailable.";
+  }
+}
+
+async function saveNativeCloudSyncSettings() {
+  const nativeBridge = getNativeBridge();
+  if (getNativePlatform() !== "android" || !nativeBridge?.configureCloudSync) {
+    return;
+  }
+  cloudSyncSaveButton.disabled = true;
+  try {
+    const status = await nativeBridge.configureCloudSync({
+      enabled: cloudSyncEnabledToggle.checked,
+      bucket: cloudSyncBucketInput.value.trim(),
+      region: cloudSyncRegionInput.value.trim() || "eu-west-3",
+      prefix: cloudSyncPrefixInput.value.trim() || "albums/KONO CAM/",
+      accessKey: cloudSyncAccessKeyInput.value.trim(),
+      secretKey: cloudSyncSecretKeyInput.value,
+      sessionToken: cloudSyncSessionTokenInput.value.trim(),
+    });
+    cloudSyncSecretKeyInput.value = "";
+    cloudSyncSecretKeyInput.placeholder = status?.hasSecret ? "Stored securely; leave blank to keep" : "Required";
+    updateCloudSyncStatus(status);
+    setStatus(status?.configured && status?.enabled ? "Cloud sync enabled." : "Cloud settings saved.");
+  } catch (error) {
+    console.error(error);
+    setStatus(`Cloud settings failed: ${error?.message ?? error}`);
+  } finally {
+    cloudSyncSaveButton.disabled = false;
+  }
+}
+
+function updateCloudSyncStatus(status) {
+  updateGalleryCloudSyncProgress(status);
+  if (!cloudSyncStatus) return;
+  if (!status?.enabled) {
+    cloudSyncStatus.textContent = `Cloud sync is off. ${Number(status?.queued ?? 0)} photo(s) waiting.`;
+    return;
+  }
+  const lastError = status?.lastError ? ` Last error: ${status.lastError}` : "";
+  cloudSyncStatus.textContent = `${Number(status?.queued ?? 0)} photo(s) waiting. Upload mode: ${status?.mode ?? "camera"}.${lastError}`;
+}
+
+let nativeCloudSyncPollTimer = 0;
+let nativeCloudSyncPollInFlight = false;
+
+function updateGalleryCloudSyncProgress(status) {
+  if (!galleryCloudSyncProgress || getNativePlatform() !== "android") return;
+  const queued = Math.max(0, Number(status?.queued ?? 0));
+  const completed = Math.max(0, Number(status?.uploadCompleted ?? 0));
+  const total = Math.max(queued, Number(status?.uploadTotal ?? 0));
+  const uploading = Boolean(status?.uploading) && total > 0;
+  let message = "Cloud backup up to date";
+  let visualState = "idle";
+
+  if (!status?.enabled) {
+    message = queued > 0 ? `Cloud backup off · ${queued} image${queued === 1 ? "" : "s"} waiting` : "Cloud backup off";
+  } else if (!status?.configured) {
+    message = `Cloud setup required${queued > 0 ? ` · ${queued} image${queued === 1 ? "" : "s"} waiting` : ""}`;
+    visualState = "error";
+  } else if (status?.lastError) {
+    message = `Upload paused · ${queued} image${queued === 1 ? "" : "s"} waiting`;
+    visualState = "error";
+  } else if (uploading) {
+    const current = Math.min(total, completed + 1);
+    message = `Uploading ${current}/${total} images`;
+    visualState = "uploading";
+  } else if (queued > 0) {
+    message = status?.mode === "camera"
+      ? `${queued} image${queued === 1 ? "" : "s"} waiting · uploads paused while shooting`
+      : `Waiting to upload ${queued} image${queued === 1 ? "" : "s"}`;
+  }
+
+  galleryCloudSyncProgress.hidden = false;
+  galleryCloudSyncProgress.dataset.state = visualState;
+  galleryCloudSyncProgress.textContent = message;
+}
+
+async function pollNativeCloudSyncProgress() {
+  if (nativeCloudSyncPollInFlight || document.hidden || !isGallerySurfaceVisible()) return;
+  const nativeBridge = getNativeBridge();
+  if (getNativePlatform() !== "android" || !nativeBridge?.getCloudSyncStatus) return;
+  nativeCloudSyncPollInFlight = true;
+  try {
+    updateCloudSyncStatus(await nativeBridge.getCloudSyncStatus());
+  } catch (error) {
+    console.error(error);
+  } finally {
+    nativeCloudSyncPollInFlight = false;
+  }
+}
+
+function startNativeCloudSyncProgressPolling() {
+  if (getNativePlatform() !== "android" || nativeCloudSyncPollTimer) return;
+  pollNativeCloudSyncProgress().catch((error) => console.error(error));
+  nativeCloudSyncPollTimer = window.setInterval(() => {
+    pollNativeCloudSyncProgress().catch((error) => console.error(error));
+  }, 1000);
+}
+
+function stopNativeCloudSyncProgressPolling() {
+  if (!nativeCloudSyncPollTimer) return;
+  window.clearInterval(nativeCloudSyncPollTimer);
+  nativeCloudSyncPollTimer = 0;
+}
+
+function setNativeCloudSyncMode(mode) {
+  const nativeBridge = getNativeBridge();
+  if (getNativePlatform() !== "android" || !nativeBridge?.setCloudSyncMode) return;
+  if (mode === "gallery") startNativeCloudSyncProgressPolling();
+  else stopNativeCloudSyncProgressPolling();
+  nativeBridge.setCloudSyncMode({ mode })
+    .then(updateCloudSyncStatus)
+    .catch((error) => console.error(error));
+}
+
+async function refreshNativeHardwareShutterDebug() {
+  const nativeBridge = getNativeBridge();
+  if (!nativeBridge?.getHardwareShutterDebug) {
+    syncHardwareShutterDebugCode();
+    return null;
+  }
+  const snapshot = await nativeBridge.getHardwareShutterDebug();
+  state.debug.lastHardwareShutterNative = snapshot ?? null;
+  persistDebugHistory();
+  syncHardwareShutterDebugCode();
+  return snapshot;
+}
+
+function syncHardwareShutterDebugCode() {
+  if (!hardwareShutterDebugCode) return;
+  const snapshot = state.debug.lastHardwareShutterNative;
+  const events = Array.isArray(snapshot?.events) ? snapshot.events : [];
+  const liveEvent = state.debug.lastHardwareShutterNativeEvent ?? null;
+  const diagnosticEvents = liveEvent ? [...events, liveEvent] : events;
+  const latest = [...diagnosticEvents].reverse().find((event) => (
+    event?.type === "launch-intent"
+    || event?.type === "shutter-request"
+    || event?.type === "photo-captured"
+    || (event?.type === "key-event" && event?.details?.actionName === "down")
+  )) ?? null;
+  const result = state.debug.lastHardwareShutterResult;
+  if (!latest && !result) {
+    hardwareShutterDebugCode.textContent = "Red button: no event recorded yet.";
+    return;
+  }
+  const details = latest?.details ?? {};
+  let nativeCode = latest?.type ?? "native-event";
+  if (latest?.type === "key-event") {
+    nativeCode = details.recognizedZoomKey
+      ? `${details.keyName ?? "KEYCODE_VOLUME_UP"} (${details.keyCode ?? "?"}) ${details.actionName ?? ""}; zoomRequested=${Boolean(details.zoomRequested)}`
+      : `${details.keyName ?? "KEYCODE_UNKNOWN"} (${details.keyCode ?? "?"}) ${details.actionName ?? ""}; recognized=${Boolean(details.recognizedShutterKey)}; requested=${Boolean(details.shutterRequested)}`;
+  } else if (latest?.type === "launch-intent") {
+    const launchType = details.trigger === "jellyProgrammableButtonIntent"
+      ? "JELLY_BUTTON"
+      : details.quickShot
+      ? "QUICK_SHOT"
+      : "NORMAL_APP";
+    nativeCode = `${launchType} launch; ${details.component ?? "unknown component"}`;
+  } else if (latest?.type === "photo-captured") {
+    nativeCode = `PHOTO_CAPTURED in ${Math.round(Number(details.captureMs) || 0)}ms`;
+  } else if (details.source) {
+    nativeCode = `${latest.type}; source=${details.source}`;
+  }
+  const captureCode = result ? `JS_CAPTURE=${result.accepted ? "ACCEPTED" : "REJECTED"}` : "JS_CAPTURE=NOT_RECEIVED";
+  hardwareShutterDebugCode.textContent = `Red button: ${nativeCode} | ${captureCode}`;
+}
+
 function setupNativeSpektraPendingPreviewListener(nativeBridge = getNativeBridge()) {
-  if (!nativeBridge || state.nativeSpektraPendingListenerReady) {
+  if (getNativePlatform() === "android" || !nativeBridge || state.nativeSpektraPendingListenerReady) {
     return;
   }
   state.nativeSpektraPendingListenerReady = true;
@@ -2053,6 +2416,40 @@ function setupNativePhotoSaveCompleteListener(nativeBridge = getNativeBridge()) 
     state.nativePhotoSaveListenerReady = false;
     console.error(error);
   });
+
+  if (!state.nativePhotoCapturedListenerReady) {
+    state.nativePhotoCapturedListenerReady = true;
+    const capturedListenerPromise = nativeBridge.addListener?.("nativePhotoCaptured", (event) => {
+      debugEvent("native-photo:captured", event ?? {});
+    });
+    capturedListenerPromise?.catch?.((error) => {
+      state.nativePhotoCapturedListenerReady = false;
+      console.error(error);
+    });
+  }
+
+  if (!state.nativePhotoRecoveryListenerReady) {
+    state.nativePhotoRecoveryListenerReady = true;
+    const recoveryListenerPromise = nativeBridge.addListener?.("nativePhotoRecoveryComplete", (event) => {
+      const item = event?.item ? normalizeNativeGalleryItem(event.item) : null;
+      if (item) {
+        insertGalleryItemAtFront(item);
+        requestGalleryRender("native-recovered-capture");
+      }
+      debugEvent("native-photo-recovery:complete", {
+        filename: event?.filename ?? item?.filename ?? null,
+        rawFallback: Boolean(event?.rawFallback),
+        saved: Boolean(event?.saved),
+      });
+      setStatus(event?.rawFallback
+        ? "Recovered an interrupted photo from its original capture."
+        : "Finished an interrupted photo capture.");
+    });
+    recoveryListenerPromise?.catch?.((error) => {
+      state.nativePhotoRecoveryListenerReady = false;
+      console.error(error);
+    });
+  }
 }
 
 function syncNativeLevelGuide() {
@@ -2105,9 +2502,16 @@ function queueMobileCameraAutostart() {
   state.cameraForceOpenUntilStarted = true;
   updateMobileCameraState();
   window.setTimeout(async () => {
-    if (isMobileView() && !state.cameraActive) {
-      await startCamera({ automatic: true });
+    if (!isMobileView() || state.cameraActive) {
+      return;
     }
+    if (!isNativeCameraAvailable() && !(await canAutostartCameraWithoutPrompt())) {
+      state.cameraForceOpenUntilStarted = false;
+      updateMobileCameraState();
+      revealAppUi();
+      return;
+    }
+    await startCamera({ automatic: true });
   }, 0);
 }
 
@@ -2148,6 +2552,15 @@ function prepareCameraModeForLifecycle(reason = "lifecycle") {
   state.restoreCameraOnResume = true;
   state.mobileSettingsOpen = false;
   state.cameraForceOpenUntilStarted = true;
+  if (state.selectedGalleryItem) {
+    closeGalleryItem();
+  }
+  if (state.gallerySelectionMode) {
+    clearGalleryLongPress();
+    state.gallerySelectionMode = false;
+    state.gallerySelectedItemKeys.clear();
+    updateGallerySelectionUi();
+  }
   resetMobileTransitionState({ closeDrawers: true, resetNativePreviewOffset: true });
   updateMobileCameraState();
   debugEvent("camera:lifecycle-restore-armed", { reason });
@@ -2173,6 +2586,24 @@ function restoreCameraModeFromLifecycle(reason = "lifecycle") {
     state.cameraForceOpenUntilStarted = false;
     updateMobileCameraState();
   });
+}
+
+function resetStaleNativeCameraState(reason) {
+  const hadStaleCameraState = state.cameraActive
+    || state.cameraStarting
+    || state.nativeCameraActive
+    || state.nativeCameraReady;
+  state.cameraStartToken += 1;
+  state.cameraActive = false;
+  state.cameraStarting = false;
+  state.nativeCameraActive = false;
+  state.nativeCameraReady = false;
+  state.levelGuideActive = false;
+  state.cameraGalleryDeferred = false;
+  state.nativePreviewRectLastGood = null;
+  if (hadStaleCameraState) {
+    debugEvent("native-camera:stale-state-reset", { reason });
+  }
 }
 
 function resetMobileTransitionState(options = {}) {
@@ -2265,6 +2696,14 @@ function getNativeBridge() {
   return window.Capacitor?.Plugins?.KonoNativeBridge ?? null;
 }
 
+function getNativePlatform() {
+  return window.Capacitor?.getPlatform?.() ?? "web";
+}
+
+function getNativePhotoLibraryName() {
+  return getNativePlatform() === "android" ? "Gallery" : "Photos";
+}
+
 function isNativeCameraAvailable() {
   return Boolean(getNativeBridge()?.startCamera);
 }
@@ -2293,6 +2732,10 @@ async function startCamera(options = {}) {
     return;
   }
 
+  if (!options.retry) {
+    state.cameraStartupRetryCount = 0;
+  }
+
   if (state.cameraStopping || state.cameraStopPromise) {
     await waitForCameraStop();
   }
@@ -2313,8 +2756,6 @@ async function startCamera(options = {}) {
     preserveGalleryTransform: Boolean(options.preserveGalleryTransition),
   });
   updateMobileCameraState();
-  preloadGalleryInBackground(options.automatic ? "camera-autostart" : "camera-start");
-
   try {
     if (isNativeCameraAvailable() && !USE_WEB_FILTERED_CAMERA_PREVIEW) {
       await startNativeCamera(startToken);
@@ -2403,15 +2844,24 @@ async function startNativeCamera(startToken = state.cameraStartToken) {
     emptyState.style.display = "none";
     updateMobileCameraState();
     await waitForNextPaint();
-    const result = await nativeBridge.startCamera({
-      facingMode: state.cameraFacingMode,
-      flashEnabled: state.cameraFlashEnabled,
-      cropFactor: getCameraCropFactor(),
-      previewRect: getCameraPreviewViewportRect(),
-      shellRect: getCameraShellViewportRect(),
-      overlayPath: getNativeCameraOverlayPath(),
-    });
-    if (state.cameraStartToken !== startToken || !state.cameraActive) {
+    const result = await withTimeout(nativeBridge.startCamera({
+        facingMode: state.cameraFacingMode,
+        flashEnabled: state.cameraFlashEnabled,
+        cropFactor: getCameraCropFactor(),
+        previewRect: getCameraPreviewViewportRect(),
+        shellRect: getCameraShellViewportRect(),
+        overlayPath: getNativeCameraOverlayPath(),
+      }),
+      NATIVE_CAMERA_START_TIMEOUT_MS,
+      "Native camera start timed out.",
+    );
+    if (state.cameraStartToken !== startToken) {
+      return;
+    }
+    if (result?.cancelled || result?.active === false) {
+      throw new Error("Native camera start was cancelled.");
+    }
+    if (!state.cameraActive) {
       nativeBridge.stopCamera?.().catch((error) => console.error(error));
       return;
     }
@@ -2420,40 +2870,106 @@ async function startNativeCamera(startToken = state.cameraStartToken) {
       width: Number(result?.width) || MOBILE_CAPTURE_WIDTH,
       height: Number(result?.height) || MOBILE_CAPTURE_HEIGHT,
     };
+    state.nativePhotoMaxSide = Math.max(
+      HEAVY_CAMERA_SAVE_MAX_SIDE,
+      Math.min(MOBILE_SAVE_MAX_SIDE, Number(result?.photoMaxSide) || MOBILE_SAVE_MAX_SIDE),
+    );
     state.cameraTorchSupported = Boolean(result?.flashSupported);
+    debugEvent("native-camera:latency-mode", {
+      zeroShutterLagSupported: Boolean(result?.zeroShutterLagSupported),
+      captureMode: result?.zeroShutterLagSupported ? "zero-shutter-lag" : "minimum-latency-fallback",
+    });
     state.cameraPermissionState = CAMERA_PERMISSION_GRANTED;
     writeStoredCameraPermission(CAMERA_PERMISSION_GRANTED);
+    clearCameraStartupRetry();
+    state.cameraStartupRetryCount = 0;
     updateMobileCameraState();
     if (!NATIVE_CAMERA_PREVIEW_MODE) {
       renderNativeCameraPlaceholder();
     }
     state.cameraForceOpenUntilStarted = false;
     revealAppUi();
-    setStatus("Native camera ready. Captures use iPhone camera APIs.");
+    setStatus(getNativePlatform() === "android"
+      ? "Native camera ready. Captures use Android CameraX."
+      : "Native camera ready. Captures use iPhone camera APIs.");
     preloadGalleryInBackground("native-camera-ready");
     warmCaptureAssets(lookSelect.value, "native-camera-ready");
   } catch (error) {
     console.error(error);
+    if (state.cameraStartToken !== startToken) {
+      return;
+    }
+    await nativeBridge.stopCamera?.().catch((stopError) => console.error(stopError));
     state.nativeCameraActive = false;
     state.nativeCameraReady = false;
     state.cameraActive = false;
     cameraShell.hidden = true;
     workspace.append(canvas);
     state.cameraForceOpenUntilStarted = false;
-    if (error?.message?.includes("denied")) {
+    const permissionDenied = error?.message?.toLowerCase?.().includes("denied");
+    if (permissionDenied) {
       state.cameraPermissionState = CAMERA_PERMISSION_DENIED;
       writeStoredCameraPermission(CAMERA_PERMISSION_DENIED);
-      setStatus("Camera permission is blocked. Enable it in iOS Settings.");
+      setStatus(getNativePlatform() === "android"
+        ? "Camera permission is blocked. Enable it in Android App info."
+        : "Camera permission is blocked. Enable it in iOS Settings.");
     } else {
       setStatus("Unable to open the native camera.");
     }
     updateMobileCameraState();
     revealAppUi();
+    if (
+      getNativePlatform() === "android"
+      && !permissionDenied
+      && document.visibilityState === "visible"
+      && state.cameraStartupRetryCount < NATIVE_CAMERA_START_MAX_RETRIES
+    ) {
+      scheduleCameraStartupRetry(error?.message ?? "native-camera-start-failed");
+    }
   }
 }
 
+function withTimeout(promise, timeoutMs, message) {
+  let timeoutId = 0;
+  const timeout = new Promise((_, reject) => {
+    timeoutId = window.setTimeout(() => reject(new Error(message)), timeoutMs);
+  });
+  return Promise.race([promise, timeout]).finally(() => window.clearTimeout(timeoutId));
+}
+
+function clearCameraStartupRetry() {
+  if (!state.cameraStartupRetryTimer) {
+    return;
+  }
+  window.clearTimeout(state.cameraStartupRetryTimer);
+  state.cameraStartupRetryTimer = 0;
+}
+
+function scheduleCameraStartupRetry(reason) {
+  clearCameraStartupRetry();
+  state.cameraStartupRetryCount += 1;
+  const attempt = state.cameraStartupRetryCount;
+  debugEvent("native-camera:start-retry-scheduled", { reason, attempt });
+  state.cameraStartupRetryTimer = window.setTimeout(() => {
+    state.cameraStartupRetryTimer = 0;
+    if (
+      document.visibilityState !== "visible"
+      || state.cameraActive
+      || state.cameraStarting
+      || state.cameraStopping
+    ) {
+      return;
+    }
+    debugEvent("native-camera:start-retry", { attempt });
+    startCamera({ automatic: true, retry: true }).catch((error) => console.error(error));
+  }, NATIVE_CAMERA_RETRY_DELAY_MS * attempt);
+}
+
 function stopCamera(options = {}) {
+  clearCameraStartupRetry();
+  state.cameraStartupRetryCount = 0;
   state.cameraStartToken += 1;
+  state.cameraSwitchToken += 1;
   state.cameraStarting = false;
   if (state.gifCaptureInProgress && !options.force) {
     setStatus("Recording GIF. Wait for it to finish.");
@@ -2466,7 +2982,7 @@ function stopCamera(options = {}) {
     updateMobileCameraState();
     return;
   }
-  if (state.cameraCaptureInProgress && !options.force) {
+  if (state.cameraCaptureInProgress) {
     state.pendingCameraStopOptions = { ...options };
     setStatus("Finishing capture before closing camera.");
     updateMobileCameraState();
@@ -2869,7 +3385,7 @@ async function saveCurrentCameraFrame() {
     rerollOverlaySelections();
     if (state.nativeCameraActive) {
       const nativeResult = await captureAndSaveNativePhotoStack(shotFilterFilename, selected);
-      if (nativeResult?.failedSpektra || nativeResult?.failedComplexLayout) {
+      if (nativeResult?.failedSpektra || nativeResult?.failedComplexLayout || nativeResult?.failedNativeCapture) {
         return false;
       }
       if (nativeResult?.item) {
@@ -2909,7 +3425,7 @@ async function saveCurrentCameraFrame() {
     }
 
     const filename = `analoguecam-${selected?.filename ?? "camera"}-${Date.now()}.jpg`;
-    enqueueCameraSave({
+    const queued = enqueueCameraSave({
       rawBlob,
       filename,
       filterFilename: shotFilterFilename,
@@ -2922,6 +3438,13 @@ async function saveCurrentCameraFrame() {
       halfSizeSave: state.halfSizeSave,
       enqueuedAt: performance.now(),
     });
+    if (!queued) {
+      const nativeSaved = await saveBlobToNativePhotoLibrary(rawBlob, filename);
+      setStatus(nativeSaved
+        ? "The processing queue was full, so the raw frame was saved to Photos."
+        : "The processing queue filled before this frame could be saved.");
+      return nativeSaved;
+    }
     state.debug.captureCount += 1;
     state.debug.lastCaptureMs = performance.now() - startedAt;
     state.debug.lastCaptureBytes = rawBlob.size ?? 0;
@@ -2985,6 +3508,16 @@ function requestCameraCapture(options = {}) {
     return false;
   }
 
+  if (isCameraSaveBackpressured()) {
+    debugEvent("capture:save-backpressure", {
+      source: options.source ?? "button",
+      queued: state.cameraSaveQueue.length,
+      bytes: getCameraSaveBacklogBytes(),
+    });
+    setStatus("Camera save queue is full. Wait for the current photos to finish processing.");
+    return false;
+  }
+
   if (state.cameraCaptureInProgress) {
     if (state.cameraPendingCaptureCount >= MAX_PENDING_SHUTTER_CAPTURES) {
       debugEvent("capture:queue-full", {
@@ -3004,7 +3537,7 @@ function requestCameraCapture(options = {}) {
     return true;
   }
 
-  vibrateCapture();
+  vibrateStillCaptureRequest();
   saveCurrentCameraFrame().catch((error) => {
     console.error(error);
     setStatus("Failed to capture the camera frame.");
@@ -3046,7 +3579,7 @@ function drainPendingCameraCaptures() {
     state.cameraPendingCaptureCount -= 1;
     debugEvent("capture:queued-start", { pending: state.cameraPendingCaptureCount });
     updateMobileCameraState();
-    vibrateCapture();
+    vibrateStillCaptureRequest();
     saveCurrentCameraFrame().then((saved) => {
       if (!saved) {
         debugEvent("capture:queued-not-saved", { pending: state.cameraPendingCaptureCount });
@@ -3111,7 +3644,11 @@ async function captureNativeCameraBlob() {
 async function captureAndSaveNativePhotoStack(filterFilename, selectedFilter) {
   const nativeBridge = getNativeBridge();
   const filter = state.filterMap.get(filterFilename);
-  if (state.nativeCameraActive && isComplexNomoLayoutCamera(filter)) {
+  if (
+    state.nativeCameraActive
+    && isComplexNomoLayoutCamera(filter)
+    && (getNativePlatform() !== "android" || isAndroidNativeSimpleLayoutCamera(filter))
+  ) {
     return captureAndSaveNativeSimplePhotoStack(filterFilename, selectedFilter);
   }
   if (!nativeBridge?.captureAndSavePhotoStack || !isNativeFinalStackSaveEligible(filterFilename, state.effects, state.importedEffects)) {
@@ -3119,6 +3656,7 @@ async function captureAndSaveNativePhotoStack(filterFilename, selectedFilter) {
   }
 
   let pendingGalleryId = "";
+  let nativeCaptureStarted = false;
   try {
     setupNativeSpektraPendingPreviewListener(nativeBridge);
     const lutBytes = await ensureLutBytes(filterFilename);
@@ -3130,12 +3668,13 @@ async function captureAndSaveNativePhotoStack(filterFilename, selectedFilter) {
     pendingGalleryId = spektraEnabled
       ? `pending-spektra-${Date.now()}-${Math.random().toString(36).slice(2)}`
       : "";
-    const nativeMaxSide = hasSpektraGrainEnabled(state.importedEffects)
+    const nativeMaxSide = hasSpektraGrainEnabled(state.importedEffects) || isComplexNomoLayoutCamera(filter)
       ? Math.min(getCameraSaveMaxSide(), HEAVY_CAMERA_SAVE_MAX_SIDE)
       : getCameraSaveMaxSide();
     const outputSize = getFilterOutputSize(filterFilename, MOBILE_CAPTURE_WIDTH, MOBILE_CAPTURE_HEIGHT, nativeMaxSide);
     const isBnWFamily = selectedFilter?.groupFilename === "BNW";
     const filename = `analoguecam-${selectedFilter?.filename ?? "camera"}-${Date.now()}.jpg`;
+    nativeCaptureStarted = true;
     const result = await nativeBridge.captureAndSavePhotoStack({
       lutBase64: bytesToBase64(lutBytes),
       filename,
@@ -3174,7 +3713,7 @@ async function captureAndSaveNativePhotoStack(filterFilename, selectedFilter) {
       item,
       nativeSaved: Boolean(result.saved),
       photosSavePending: Boolean(result.photosSavePending),
-      mode: "native capture stack",
+      mode: result.rawFallback ? "native raw fallback" : "native capture stack",
       galleryInserted,
     };
   } catch (error) {
@@ -3189,6 +3728,10 @@ async function captureAndSaveNativePhotoStack(filterFilename, selectedFilter) {
       setStatus("Spektra native save failed. Skipped the old JS fallback to avoid a crash.");
       return { item: null, failedSpektra: true };
     }
+    if (getNativePlatform() === "android" && nativeCaptureStarted) {
+      setStatus("Photo captured. Android will recover the original without taking another photo.");
+      return { item: null, failedNativeCapture: true };
+    }
     return null;
   }
 }
@@ -3199,6 +3742,7 @@ async function captureAndSaveNativeSimplePhotoStack(filterFilename, selectedFilt
     return null;
   }
 
+  let nativeCaptureStarted = false;
   try {
     const lutBytes = await ensureLutBytes(filterFilename);
     if (!lutBytes) {
@@ -3208,6 +3752,7 @@ async function captureAndSaveNativeSimplePhotoStack(filterFilename, selectedFilt
     const isBnWFamily = selectedFilter?.groupFilename === "BNW";
     const filename = `analoguecam-${selectedFilter?.filename ?? "camera"}-${Date.now()}.jpg`;
     const outputSize = getScaledCaptureOutputSize(HEAVY_CAMERA_SAVE_MAX_SIDE);
+    nativeCaptureStarted = true;
     const result = await nativeBridge.captureAndSavePhotoStack({
       lutBase64: bytesToBase64(lutBytes),
       filename,
@@ -3262,6 +3807,9 @@ async function captureAndSaveNativeSimplePhotoStack(filterFilename, selectedFilt
       reason: "complex-layout-js-fallback-disabled",
     });
     setStatus(`${selectedFilter?.name ?? "Camera"} native save failed. Skipped the old JS fallback to avoid a crash.`);
+    if (getNativePlatform() === "android" && nativeCaptureStarted) {
+      return { item: null, failedNativeCapture: true };
+    }
     return { item: null, failedComplexLayout: true };
   }
 }
@@ -3279,7 +3827,8 @@ async function captureAndSaveNativeGifStack(filterFilename, selectedFilter) {
   }
 
   const isBnWFamily = selectedFilter?.groupFilename === "BNW";
-  const outputSize = getFilterOutputSize(filterFilename, MOBILE_CAPTURE_WIDTH, MOBILE_CAPTURE_HEIGHT, GIF_CAPTURE_MAX_SIDE);
+  const gifMaxSide = getNativePlatform() === "android" ? ANDROID_GIF_CAPTURE_MAX_SIDE : GIF_CAPTURE_MAX_SIDE;
+  const outputSize = getFilterOutputSize(filterFilename, MOBILE_CAPTURE_WIDTH, MOBILE_CAPTURE_HEIGHT, gifMaxSide);
   const durationSeconds = Number(state.gifDuration) || 2;
   const filename = `analoguecam-${selectedFilter?.filename ?? "camera"}-${Date.now()}.gif`;
   const result = await nativeBridge.captureAndSaveGifStack({
@@ -3317,7 +3866,7 @@ async function captureAndSaveNativeGifStack(filterFilename, selectedFilter) {
     fps: result.metrics?.fps ?? GIF_CAPTURE_FPS,
     width: item.width,
     height: item.height,
-    maxSide: GIF_CAPTURE_MAX_SIDE,
+    maxSide: gifMaxSide,
     frameCount: result.frameCount ?? result.metrics?.frameCount ?? null,
     outputFrameCount: result.outputFrameCount ?? result.metrics?.outputFrameCount ?? null,
     targetFrameCount: result.metrics?.targetFrameCount ?? null,
@@ -3357,7 +3906,7 @@ async function requestGifCapture() {
 
   const nativeBridge = getNativeBridge();
   if (!state.nativeCameraActive || !nativeBridge?.captureAndSaveGifStack) {
-    setStatus("GIF mode needs the native iPhone camera.");
+    setStatus(`GIF mode needs a supported native ${getNativePlatform() === "android" ? "Android" : "iPhone"} camera.`);
     return false;
   }
 
@@ -3411,7 +3960,7 @@ async function startNativeVideoRecording() {
 
   const nativeBridge = getNativeBridge();
   if (!state.nativeCameraActive || !nativeBridge?.startVideoRecording || !nativeBridge?.stopVideoRecording) {
-    setStatus("Video mode needs the native iPhone camera.");
+    setStatus(`Video mode needs the native ${getNativePlatform() === "android" ? "Android" : "iPhone"} camera.`);
     return false;
   }
 
@@ -3419,55 +3968,48 @@ async function startNativeVideoRecording() {
   state.videoNativeRecordingActive = false;
   state.videoCaptureStopPending = false;
   updateMobileCameraState();
-  vibrateCapture();
   const startedAt = performance.now();
-  const shotFilterFilename = await resolveShotFilterFilename().catch(() => lookSelect.value);
-  const selected = state.filterMap.get(shotFilterFilename);
-  const filter = state.filterMap.get(shotFilterFilename);
-  if (!filter || !isNativeFinalStackSaveEligible(shotFilterFilename, state.effects, state.importedEffects)) {
-    state.videoCaptureInProgress = false;
-    state.videoCaptureStopPending = false;
-    updateMobileCameraState();
-    setStatus("Video mode is unavailable for this camera effect.");
-    return false;
-  }
-  const lutBytes = await ensureLutBytes(shotFilterFilename);
-  if (!lutBytes) {
-    state.videoCaptureInProgress = false;
-    state.videoCaptureStopPending = false;
-    updateMobileCameraState();
-    setStatus("Video mode could not load this camera effect.");
-    return false;
-  }
-  const isBnWFamily = selected?.groupFilename === "BNW";
-  const outputSize = getFilterOutputSize(shotFilterFilename, MOBILE_CAPTURE_WIDTH, MOBILE_CAPTURE_HEIGHT, VIDEO_CAPTURE_MAX_SIDE);
-  rerollOverlaySelections();
-  const filename = `analoguecam-${selected?.filename ?? "camera"}-${Date.now()}.mov`;
-  if (state.videoCaptureStopPending) {
-    state.videoCaptureInProgress = false;
-    state.videoCaptureStopPending = false;
-    updateMobileCameraState();
-    return false;
-  }
-  setStatus("Recording video...");
-  const startPromise = nativeBridge.startVideoRecording({
-    lutBase64: bytesToBase64(lutBytes),
-    filename,
-    cameraName: selected?.name ?? "camera",
-    intensity: isBnWFamily ? 1 : Number(intensitySlider.value) / 100,
-    width: outputSize.width,
-    height: outputSize.height,
-    cropFactor: getCameraCropFactor(),
-    mirrored: state.cameraFacingMode === "user",
-    filter: makeNativeStackFilterPayload(filter),
-    effects: cloneEffectsState(state.effects),
-    importedEffects: cloneImportedEffectsState(state.importedEffects),
-    overlaySelections: cloneOverlaySelections(state.overlaySelections ?? {}),
-    fps: VIDEO_CAPTURE_FPS,
-  });
-  state.videoCaptureStartPromise = startPromise;
-
+  let startPromise = null;
+  let recordingStarted = false;
   try {
+    const shotFilterFilename = await resolveShotFilterFilename().catch(() => lookSelect.value);
+    const selected = state.filterMap.get(shotFilterFilename);
+    const filter = state.filterMap.get(shotFilterFilename);
+    if (!filter || !isNativeFinalStackSaveEligible(shotFilterFilename, state.effects, state.importedEffects)) {
+      setStatus("Video mode is unavailable for this camera effect.");
+      return false;
+    }
+    const lutBytes = await ensureLutBytes(shotFilterFilename);
+    if (!lutBytes) {
+      setStatus("Video mode could not load this camera effect.");
+      return false;
+    }
+    if (state.videoCaptureStopPending) {
+      return false;
+    }
+
+    const isBnWFamily = selected?.groupFilename === "BNW";
+    const outputSize = getFilterOutputSize(shotFilterFilename, MOBILE_CAPTURE_WIDTH, MOBILE_CAPTURE_HEIGHT, VIDEO_CAPTURE_MAX_SIDE);
+    rerollOverlaySelections();
+    const filename = `analoguecam-${selected?.filename ?? "camera"}-${Date.now()}.mov`;
+    setStatus("Recording video...");
+    vibrateCapture();
+    startPromise = nativeBridge.startVideoRecording({
+      lutBase64: bytesToBase64(lutBytes),
+      filename,
+      cameraName: selected?.name ?? "camera",
+      intensity: isBnWFamily ? 1 : Number(intensitySlider.value) / 100,
+      width: outputSize.width,
+      height: outputSize.height,
+      cropFactor: getCameraCropFactor(),
+      mirrored: state.cameraFacingMode === "user",
+      filter: makeNativeStackFilterPayload(filter),
+      effects: cloneEffectsState(state.effects),
+      importedEffects: cloneImportedEffectsState(state.importedEffects),
+      overlaySelections: cloneOverlaySelections(state.overlaySelections ?? {}),
+      fps: VIDEO_CAPTURE_FPS,
+    });
+    state.videoCaptureStartPromise = startPromise;
     const result = await startPromise;
     state.debug.lastVideoCapture = {
       at: new Date().toISOString(),
@@ -3482,8 +4024,12 @@ async function startNativeVideoRecording() {
       orientation: result?.orientation ?? null,
       orientationSource: result?.orientationSource ?? null,
     });
-    state.videoNativeRecordingActive = Boolean(result?.recording);
-    return state.videoNativeRecordingActive;
+    recordingStarted = Boolean(result?.recording);
+    state.videoNativeRecordingActive = recordingStarted;
+    if (!recordingStarted) {
+      setStatus("Video recording did not start.");
+    }
+    return recordingStarted;
   } catch (error) {
     console.error(error);
     state.videoCaptureInProgress = false;
@@ -3493,14 +4039,34 @@ async function startNativeVideoRecording() {
     debugEvent("native-video-recording:start-error", { message: error?.message ?? String(error) });
     return false;
   } finally {
-    if (state.videoCaptureStartPromise === startPromise) {
+    if (startPromise && state.videoCaptureStartPromise === startPromise) {
       state.videoCaptureStartPromise = null;
+    }
+    if (!recordingStarted) {
+      state.videoCaptureInProgress = false;
+      state.videoNativeRecordingActive = false;
+      state.videoCaptureStopPending = false;
     }
     updateMobileCameraState();
   }
 }
 
-async function stopNativeVideoRecording(reason = "release") {
+function stopNativeVideoRecording(reason = "release") {
+  if (state.videoCaptureStopPromise) {
+    return state.videoCaptureStopPromise;
+  }
+
+  const stopPromise = performNativeVideoStop(reason);
+  state.videoCaptureStopPromise = stopPromise;
+  stopPromise.finally(() => {
+    if (state.videoCaptureStopPromise === stopPromise) {
+      state.videoCaptureStopPromise = null;
+    }
+  });
+  return stopPromise;
+}
+
+async function performNativeVideoStop(reason) {
   if (state.videoCaptureStartPromise) {
     state.videoCaptureStopPending = true;
     await state.videoCaptureStartPromise.catch(() => null);
@@ -3522,7 +4088,7 @@ async function stopNativeVideoRecording(reason = "release") {
   }
 
   state.videoCaptureStopPending = false;
-  setStatus("Saving video...");
+  setStatus("Developing video effects...");
   try {
     const result = await nativeBridge.stopVideoRecording({ reason });
     state.videoNativeRecordingActive = false;
@@ -3569,7 +4135,7 @@ async function stopNativeVideoRecording(reason = "release") {
 async function lockNativeFocus(distance = state.focusDistance) {
   const nativeBridge = getNativeBridge();
   if (!state.nativeCameraActive || !nativeBridge?.setFocusLock) {
-    setStatus("Out of focus mode needs the native iPhone camera.");
+    setStatus(`Out of focus mode needs the native ${getNativePlatform() === "android" ? "Android" : "iPhone"} camera.`);
     return false;
   }
 
@@ -3604,18 +4170,69 @@ async function lockNativeFocus(distance = state.focusDistance) {
   }
 }
 
-function handleShutterLongPressAction() {
-  if (state.shutterLongPressAction === "video") {
-    startNativeVideoRecording().catch((error) => {
-      console.error(error);
-      setStatus("Failed to start video recording.");
-    });
+async function resetNativeFocus() {
+  const nativeBridge = getNativeBridge();
+  if (!nativeBridge?.resetFocus) {
     return;
   }
+  try {
+    await nativeBridge.resetFocus();
+  } catch (error) {
+    console.warn("Unable to restore native autofocus.", error);
+    debugEvent("native-focus-reset:error", { message: error?.message ?? String(error) });
+  }
+}
+
+async function captureWithTemporaryNativeFocus(distance = state.focusDistance) {
+  if (
+    state.focusCaptureInProgress
+    || state.cameraCaptureInProgress
+    || state.cameraPendingCaptureCount > 0
+    || state.gifCaptureInProgress
+    || state.videoCaptureInProgress
+  ) {
+    setStatus("Wait for the current capture before using focus mode.");
+    return false;
+  }
+
+  state.focusCaptureInProgress = true;
+  updateMobileCameraState();
+  let focusLocked = false;
+  try {
+    focusLocked = await lockNativeFocus(distance);
+    if (!focusLocked) {
+      return false;
+    }
+    await new Promise((resolve) => window.setTimeout(resolve, FOCUS_CAPTURE_SETTLE_MS));
+    if (!state.cameraActive || !state.nativeCameraActive) {
+      await resetNativeFocus();
+      return false;
+    }
+    setStatus("Focused. Taking photo...");
+    const accepted = requestCameraCapture({ source: "focus-long-press" });
+    if (!accepted) {
+      await resetNativeFocus();
+    }
+    return accepted;
+  } catch (error) {
+    console.error(error);
+    if (focusLocked) {
+      await resetNativeFocus();
+    }
+    debugEvent("native-focus-capture:error", { distance, message: error?.message ?? String(error) });
+    setStatus("Unable to take the focused photo.");
+    return false;
+  } finally {
+    state.focusCaptureInProgress = false;
+    updateMobileCameraState();
+  }
+}
+
+function handleShutterLongPressAction() {
   if (state.shutterLongPressAction === "focus") {
-    lockNativeFocus(state.focusDistance).catch((error) => {
+    captureWithTemporaryNativeFocus(state.focusDistance).catch((error) => {
       console.error(error);
-      setStatus("Unable to lock focus.");
+      setStatus("Unable to take the focused photo.");
     });
     return;
   }
@@ -3788,10 +4405,10 @@ function updateCameraCropButton() {
   }
 }
 
-function toggleCameraCropMode() {
+function toggleCameraCropMode(options = {}) {
   const now = performance.now();
   if (now - state.cameraCropLastToggleAt < 220) {
-    return;
+    return false;
   }
   state.cameraCropLastToggleAt = now;
   state.cameraCropModeIndex = (state.cameraCropModeIndex + 1) % CAMERA_CROP_MODES.length;
@@ -3809,17 +4426,48 @@ function toggleCameraCropMode() {
       }
     }, 80);
   }
+  if (options.source) {
+    setStatus(`Zoom changed to ${CAMERA_CROP_MODES[state.cameraCropModeIndex]?.label ?? "28"}mm.`);
+  }
+  return true;
 }
 
 function enqueueCameraSave(job) {
+  const nextBytes = Number(job?.rawBlob?.size) || 0;
+  if (isCameraSaveBackpressured(nextBytes)) {
+    debugEvent("save:queue-rejected", {
+      camera: job?.cameraName ?? null,
+      queued: state.cameraSaveQueue.length,
+      bytes: getCameraSaveBacklogBytes(),
+      nextBytes,
+    });
+    return false;
+  }
   state.cameraSaveQueue.push(job);
   if (!state.cameraSaveProcessing) {
     state.cameraSaveProcessing = true;
     scheduleSlowCameraSaveProcessing();
   }
+  return true;
 }
 
-function scheduleSlowCameraSaveProcessing() {
+function getCameraSaveBacklogBytes() {
+  return state.cameraSaveActiveBytes + state.cameraSaveQueue.reduce(
+    (total, job) => total + (Number(job?.rawBlob?.size) || 0),
+    0,
+  );
+}
+
+function getCameraSaveBacklogCount() {
+  return state.cameraSaveQueue.length + (state.cameraSaveActiveBytes > 0 ? 1 : 0);
+}
+
+function isCameraSaveBackpressured(nextBytes = 0) {
+  return getCameraSaveBacklogCount() >= MAX_CAMERA_SAVE_QUEUE_ITEMS
+    || getCameraSaveBacklogBytes() + Math.max(0, Number(nextBytes) || 0) > MAX_CAMERA_SAVE_QUEUE_BYTES;
+}
+
+function scheduleSlowCameraSaveProcessing(delayMs = CAMERA_SAVE_PROCESS_DELAY_MS) {
   const run = () => {
     processNextCameraSave().catch((error) => {
       console.error(error);
@@ -3834,15 +4482,17 @@ function scheduleSlowCameraSaveProcessing() {
       return;
     }
     window.setTimeout(run, 0);
-  }, 900);
+  }, Math.max(0, delayMs));
 }
 
 async function processNextCameraSave() {
   const job = state.cameraSaveQueue.shift();
   if (!job) {
     state.cameraSaveProcessing = false;
+    state.cameraSaveActiveBytes = 0;
     return;
   }
+  state.cameraSaveActiveBytes = Number(job.rawBlob?.size) || 0;
 
   const saveStartedAt = performance.now();
   state.debug.lastQueueDelayMs = job.enqueuedAt ? saveStartedAt - job.enqueuedAt : 0;
@@ -3853,8 +4503,21 @@ async function processNextCameraSave() {
   });
   const galleryReady = await ensureGalleryReady();
   if (!galleryReady) {
-    setStatus("Local gallery storage is unavailable in this browser.");
+    state.cameraSaveActiveBytes = 0;
+    job.galleryRetryCount = (Number(job.galleryRetryCount) || 0) + 1;
+    state.cameraSaveQueue.unshift(job);
+    if (job.galleryRetryCount <= MAX_CAMERA_SAVE_RETRIES) {
+      debugEvent("save:gallery-retry", {
+        camera: job.cameraName,
+        attempt: job.galleryRetryCount,
+        queued: state.cameraSaveQueue.length,
+      });
+      setStatus("Gallery storage is reconnecting. Your captured photo remains queued.");
+      scheduleSlowCameraSaveProcessing(CAMERA_SAVE_RETRY_DELAY_MS * job.galleryRetryCount);
+      return;
+    }
     state.cameraSaveProcessing = false;
+    setStatus("Gallery storage is unavailable. Captures are paused with the photo still queued.");
     return;
   }
 
@@ -3923,6 +4586,7 @@ async function processNextCameraSave() {
       queue: state.cameraSaveQueue.length,
     });
     restoreRenderState(previous);
+    state.cameraSaveActiveBytes = 0;
   }
 
   if (state.cameraSaveQueue.length) {
@@ -4102,7 +4766,10 @@ function areNativeFinalStackEffectsSupported(effects) {
 }
 
 function isNativeFinalStackCameraSupported(filter) {
-  if (isComplexNomoLayoutCamera(filter)) {
+  if (
+    isComplexNomoLayoutCamera(filter)
+    && (getNativePlatform() !== "android" || isAndroidNativeSimpleLayoutCamera(filter))
+  ) {
     return false;
   }
   for (const effect of filter.filters ?? []) {
@@ -4128,9 +4795,16 @@ function isComplexNomoLayoutCamera(filter) {
   return ["INS A", "INS 70", "Lonesome", "McDonald’s", "Lunar Rabbits", "620 B"].includes(filter.name);
 }
 
+function isAndroidNativeSimpleLayoutCamera(filter) {
+  return filter?.id === 47 || filter?.name === "Lonesome";
+}
+
 function isNativeFinalStackCameraEffectSupported(effect, filter) {
   const type = String(effect.type ?? "").toLowerCase();
   if (type === "frame" && isFrameDisabledCamera(filter)) {
+    return true;
+  }
+  if (getNativePlatform() === "android") {
     return true;
   }
   const params = effect.params ?? {};
@@ -4165,7 +4839,12 @@ function getMobileSaveMaxSide(image, job = null) {
 }
 
 function getCameraSaveMaxSide(job = null) {
-  return (job?.halfSizeSave ?? state.halfSizeSave) ? Math.round(MOBILE_SAVE_MAX_SIDE / 2) : MOBILE_SAVE_MAX_SIDE;
+  const requested = (job?.halfSizeSave ?? state.halfSizeSave)
+    ? Math.round(MOBILE_SAVE_MAX_SIDE / 2)
+    : MOBILE_SAVE_MAX_SIDE;
+  return getNativePlatform() === "android"
+    ? Math.min(requested, state.nativePhotoMaxSide || MOBILE_SAVE_MAX_SIDE)
+    : requested;
 }
 
 async function resizeBlobForHalfSizeSave(blob) {
@@ -4314,6 +4993,13 @@ function vibrateCapture() {
   ], state.levelGuideEnabled ? [1, 190, 42, 245, 24, 220, 1] : [1, 80, 36, 205, 20]);
 }
 
+function vibrateStillCaptureRequest() {
+  if (getNativePlatform() === "android" && state.nativeCameraActive) {
+    return;
+  }
+  vibrateCapture();
+}
+
 function vibrateSaveComplete() {
   // Intentionally silent. The shutter haptic is the only shooting vibration.
 }
@@ -4432,18 +5118,27 @@ function updateCameraFlashState() {
 }
 
 async function toggleCameraFacing() {
+  const previousFacingMode = state.cameraFacingMode;
+  const nextFacingMode = previousFacingMode === "user" ? "environment" : "user";
   if (!state.cameraActive) {
-    state.cameraFacingMode = state.cameraFacingMode === "user" ? "environment" : "user";
+    state.cameraFacingMode = nextFacingMode;
     return;
   }
 
-  state.cameraFacingMode = state.cameraFacingMode === "user" ? "environment" : "user";
-  await switchCameraStream();
+  state.cameraFacingMode = nextFacingMode;
+  updateMobileCameraState();
+  try {
+    await switchCameraStream(nextFacingMode);
+  } catch (error) {
+    state.cameraFacingMode = previousFacingMode;
+    updateMobileCameraState();
+    throw error;
+  }
 }
 
-async function switchCameraStream() {
+async function switchCameraStream(nextFacingMode = state.cameraFacingMode) {
   if (state.nativeCameraActive) {
-    await switchNativeCamera();
+    await switchNativeCamera(nextFacingMode);
     return;
   }
 
@@ -4452,63 +5147,97 @@ async function switchCameraStream() {
   }
 
   state.cameraSwitching = true;
+  const switchToken = ++state.cameraSwitchToken;
+  const previousStream = state.cameraStream;
+  let replacementStream = null;
   stopLiveCameraRender();
   canvas.style.visibility = "hidden";
   cameraPreviewSlot.classList.add("is-switching");
 
   try {
     await applyCameraTorch(false);
-    if (state.cameraStream) {
-      for (const track of state.cameraStream.getTracks()) {
-        track.stop();
-      }
-    }
-
-    const stream = await navigator.mediaDevices.getUserMedia({
+    replacementStream = await navigator.mediaDevices.getUserMedia({
       video: {
-        facingMode: { ideal: state.cameraFacingMode },
+        facingMode: { ideal: nextFacingMode },
         width: { ideal: 4032 },
         height: { ideal: 3024 },
       },
       audio: false,
     });
+    if (switchToken !== state.cameraSwitchToken || !state.cameraActive || state.nativeCameraActive) {
+      for (const track of replacementStream.getTracks()) {
+        track.stop();
+      }
+      replacementStream = null;
+      return;
+    }
 
-    state.cameraStream = stream;
-    cameraPreview.srcObject = stream;
+    cameraPreview.srcObject = replacementStream;
     await cameraPreview.play();
-    state.cameraTorchSupported = detectTorchSupport(stream);
+    if (switchToken !== state.cameraSwitchToken || !state.cameraActive) {
+      for (const track of replacementStream.getTracks()) {
+        track.stop();
+      }
+      replacementStream = null;
+      return;
+    }
+    state.cameraStream = replacementStream;
+    replacementStream = null;
+    for (const track of previousStream?.getTracks?.() ?? []) {
+      track.stop();
+    }
+    state.cameraTorchSupported = detectTorchSupport(state.cameraStream);
     updateCameraFlashState();
     startLiveCameraRender();
+  } catch (error) {
+    for (const track of replacementStream?.getTracks?.() ?? []) {
+      track.stop();
+    }
+    if (switchToken === state.cameraSwitchToken && state.cameraActive && previousStream) {
+      state.cameraStream = previousStream;
+      cameraPreview.srcObject = previousStream;
+      await cameraPreview.play().catch(() => {});
+      startLiveCameraRender();
+    }
+    throw error;
   } finally {
-    canvas.style.visibility = "";
-    cameraPreviewSlot.classList.remove("is-switching");
-    state.cameraSwitching = false;
+    if (switchToken === state.cameraSwitchToken) {
+      canvas.style.visibility = "";
+      cameraPreviewSlot.classList.remove("is-switching");
+      state.cameraSwitching = false;
+    }
   }
 }
 
-async function switchNativeCamera() {
+async function switchNativeCamera(nextFacingMode = state.cameraFacingMode) {
   if (state.cameraSwitching) {
     return;
   }
 
   state.cameraSwitching = true;
+  const switchToken = ++state.cameraSwitchToken;
   canvas.style.visibility = "hidden";
   cameraPreviewSlot.classList.add("is-switching");
   try {
     const result = await getNativeBridge()?.switchCamera?.({
-      facingMode: state.cameraFacingMode,
+      facingMode: nextFacingMode,
       cropFactor: getCameraCropFactor(),
       previewRect: getCameraPreviewViewportRect(),
     });
+    if (switchToken !== state.cameraSwitchToken || !state.cameraActive) {
+      return;
+    }
     state.cameraTorchSupported = Boolean(result?.flashSupported);
     if (!NATIVE_CAMERA_PREVIEW_MODE) {
       renderNativeCameraPlaceholder();
     }
     updateCameraFlashState();
   } finally {
-    canvas.style.visibility = "";
-    cameraPreviewSlot.classList.remove("is-switching");
-    state.cameraSwitching = false;
+    if (switchToken === state.cameraSwitchToken) {
+      canvas.style.visibility = "";
+      cameraPreviewSlot.classList.remove("is-switching");
+      state.cameraSwitching = false;
+    }
   }
 }
 
@@ -4571,6 +5300,11 @@ async function ensureGalleryReady() {
       .catch((error) => {
         console.error(error);
         return null;
+      })
+      .finally(() => {
+        if (!state.galleryDb) {
+          state.galleryReadyPromise = null;
+        }
       });
   }
   await state.galleryReadyPromise;
@@ -4627,7 +5361,14 @@ function preloadGalleryInBackground(reason = "background") {
   state.galleryPreloadScheduled = true;
   const run = () => {
     state.galleryPreloadScheduled = false;
+    if (document.visibilityState !== "visible") {
+      return;
+    }
     if (state.galleryLoaded || state.galleryLoadPromise) {
+      return;
+    }
+    if (state.cameraCaptureInProgress || state.gifCaptureInProgress || state.videoCaptureInProgress) {
+      preloadGalleryInBackground(reason);
       return;
     }
     debugEvent("gallery:preload-start", { reason });
@@ -4647,11 +5388,13 @@ function preloadGalleryInBackground(reason = "background") {
       });
   };
 
-  if (typeof window.requestIdleCallback === "function") {
-    window.requestIdleCallback(run, { timeout: 1200 });
-  } else {
-    window.setTimeout(run, 350);
-  }
+  window.setTimeout(() => {
+    if (typeof window.requestIdleCallback === "function") {
+      window.requestIdleCallback(run, { timeout: 1800 });
+    } else {
+      window.setTimeout(run, 250);
+    }
+  }, 900);
 }
 
 function scheduleGalleryHiddenRender(reason = "background") {
@@ -4661,6 +5404,15 @@ function scheduleGalleryHiddenRender(reason = "background") {
 
   state.galleryHiddenRenderScheduled = true;
   const run = () => {
+    if (getNativePlatform() === "android" && !isGallerySurfaceVisible()) {
+      state.galleryHiddenRenderScheduled = false;
+      debugEvent("gallery:hidden-render-deferred", { reason, platform: "android" });
+      return;
+    }
+    if (shouldDeferHiddenGalleryVisualWork()) {
+      window.setTimeout(run, 180);
+      return;
+    }
     state.galleryHiddenRenderScheduled = false;
     if (!state.galleryLoaded || state.mobileSettingsOpen || (!state.galleryDirty && state.galleryRenderedCount)) {
       return;
@@ -4684,9 +5436,31 @@ function scheduleGalleryHiddenRender(reason = "background") {
   }
 }
 
-function preloadGalleryThumbnailImages(items, limit = GALLERY_RENDER_BATCH_SIZE) {
+function cancelGalleryThumbnailPreloads() {
+  state.galleryPreloadGeneration += 1;
+  for (const image of state.galleryPreloadImages) {
+    image.onload = null;
+    image.onerror = null;
+    if (!image.complete) {
+      image.removeAttribute("src");
+    }
+  }
   state.galleryPreloadImages = [];
-  for (const item of items.slice(0, limit)) {
+}
+
+function preloadGalleryThumbnailImages(items, limit = GALLERY_RENDER_BATCH_SIZE) {
+  if (shouldDeferHiddenGalleryVisualWork()) {
+    cancelGalleryThumbnailPreloads();
+    return;
+  }
+
+  cancelGalleryThumbnailPreloads();
+  const generation = state.galleryPreloadGeneration;
+  const android = getNativePlatform() === "android";
+  const boundedLimit = android ? Math.min(limit, GALLERY_ANDROID_BACKGROUND_PRELOAD_MAX) : limit;
+  const sources = [];
+  const seenSources = new Set();
+  for (const item of items.slice(0, boundedLimit)) {
     let source = item.previewDataUrl
       || (item.thumbnailFileUrl
         ? getGalleryFileUrl(item.thumbnailFileUrl, item.cacheBust)
@@ -4698,15 +5472,67 @@ function preloadGalleryThumbnailImages(items, limit = GALLERY_RENDER_BATCH_SIZE)
     if (!source) {
       continue;
     }
-    const image = new Image();
-    image.decoding = "async";
-    image.src = source;
-    state.galleryPreloadImages.push(image);
+    if (!seenSources.has(source)) {
+      seenSources.add(source);
+      sources.push(source);
+    }
   }
+
+  let cursor = 0;
+  let active = 0;
+  const concurrency = android ? 1 : 3;
+  const pump = () => {
+    if (generation !== state.galleryPreloadGeneration || shouldDeferHiddenGalleryVisualWork()) {
+      if (shouldDeferHiddenGalleryVisualWork()) {
+        cancelGalleryThumbnailPreloads();
+      }
+      return;
+    }
+    while (active < concurrency && cursor < sources.length) {
+      const source = sources[cursor++];
+      const image = new Image();
+      active += 1;
+      image.decoding = "async";
+      image.fetchPriority = "low";
+      const settled = () => {
+        image.onload = null;
+        image.onerror = null;
+        active = Math.max(0, active - 1);
+        if (generation === state.galleryPreloadGeneration) {
+          window.setTimeout(pump, android ? 40 : 0);
+        }
+      };
+      image.onload = settled;
+      image.onerror = settled;
+      image.src = source;
+      state.galleryPreloadImages.push(image);
+    }
+  };
+
+  if (typeof window.requestIdleCallback === "function") {
+    window.requestIdleCallback(pump, { timeout: 500 });
+  } else {
+    window.setTimeout(pump, 40);
+  }
+}
+
+function shouldDeferHiddenGalleryVisualWork() {
+  return getNativePlatform() === "android" && (
+    state.cameraStarting
+    || state.cameraCaptureInProgress
+    || state.cameraSaveProcessing
+    || state.gifCaptureInProgress
+    || state.videoCaptureInProgress
+  );
 }
 
 function preloadGalleryWindowThumbnails(items, windowInfo) {
   if (!items.length || !windowInfo) {
+    return;
+  }
+  if (isGallerySurfaceVisible()) {
+    // Connected gallery cards use the near-viewport observer below. Running a
+    // second Image preload for the same files doubles decode/upload pressure.
     return;
   }
   const columns = Math.max(1, getGalleryGridColumnCount());
@@ -4778,15 +5604,21 @@ async function loadCombinedGalleryItems() {
   state.nativeGalleryHasMore = nativePage.hasMore;
   state.nativeGalleryTotal = nativePage.total;
 
-  const legacyItems = nativeItems.length ? [] : await loadLegacyGalleryItemsOnce();
+  const legacyItems = await loadLegacyGalleryItemsOnce();
   const seen = new Set();
   const combined = [];
   for (const item of [...nativeItems, ...legacyItems]) {
-    const key = item.fileUrl || item.id;
-    if (!key || seen.has(key)) {
+    const keys = [
+      item.fileUrl,
+      item.id,
+      item.filename && item.createdAt ? `${item.filename}:${item.createdAt}` : "",
+    ].filter(Boolean);
+    if (!keys.length || keys.some((key) => seen.has(key))) {
       continue;
     }
-    seen.add(key);
+    for (const key of keys) {
+      seen.add(key);
+    }
     combined.push(item);
   }
   return combined.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
@@ -4920,20 +5752,9 @@ function updateGalleryWindowOffsetsFromItems(options = {}) {
 }
 
 function trimGalleryMetadataWindow(prefer = "end") {
-  if (state.galleryDisplayLimit !== "infinite" || state.gallerySelectionMode) {
-    return;
-  }
-  const extra = state.galleryItems.length - GALLERY_METADATA_WINDOW_SIZE;
-  if (extra <= 0) {
-    return;
-  }
-  if (prefer === "start") {
-    state.galleryItems.splice(GALLERY_METADATA_WINDOW_SIZE);
-    updateGalleryWindowOffsetsFromItems({ preserveNextOffset: false });
-  } else {
-    state.galleryItems.splice(0, extra);
-    updateGalleryWindowOffsetsFromItems();
-  }
+  // Infinite mode must not silently discard loaded cards. The old bounded
+  // window depended on equal-height rows, but this gallery is masonry.
+  void prefer;
 }
 
 function insertGalleryItemAtFront(item) {
@@ -4968,6 +5789,7 @@ function hasNativeGalleryFile(item) {
 function removeGalleryItemFromState(item) {
   const key = item?.fileUrl || item?.id;
   const previousLength = state.galleryItems.length;
+  const removedOffset = Number(item?.galleryOffset);
   state.galleryItems = state.galleryItems.filter((galleryItem) => {
     const galleryKey = galleryItem.fileUrl || galleryItem.id;
     return galleryKey !== key && galleryItem.id !== item?.id;
@@ -4975,16 +5797,37 @@ function removeGalleryItemFromState(item) {
   state.galleryRenderedCount = Math.min(state.galleryRenderedCount, state.galleryItems.length);
   galleryEmpty.hidden = state.galleryItems.length > 0;
   if (state.galleryItems.length !== previousLength) {
+    if (isNativeGalleryItem(item)) {
+      state.nativeGalleryTotal = Math.max(
+        state.galleryItems.filter(isNativeGalleryItem).length,
+        state.nativeGalleryTotal - 1,
+        0,
+      );
+      state.nativeGalleryOffset = Math.max(0, state.nativeGalleryOffset - 1);
+      if (Number.isFinite(removedOffset)) {
+        for (const galleryItem of state.galleryItems) {
+          const offset = Number(galleryItem.galleryOffset);
+          if (Number.isFinite(offset) && offset > removedOffset) {
+            galleryItem.galleryOffset = offset - 1;
+          }
+        }
+      }
+      updateGalleryWindowOffsetsFromItems({ preserveNextOffset: false });
+    }
     state.galleryDirty = true;
   }
   return state.galleryItems.length !== previousLength;
 }
 
-async function deleteGalleryItemRecord(item) {
-  if (isNativeGalleryItem(item)) {
-    return;
+async function deleteGalleryItemRecord(item, options = {}) {
+  if (!state.galleryDb || !item?.id) {
+    if (options.required) {
+      throw new Error("Local gallery storage is unavailable.");
+    }
+    return false;
   }
   await deleteGalleryItem(item);
+  return true;
 }
 
 async function loadMoreGalleryItems() {
@@ -5434,8 +6277,19 @@ function scheduleGalleryTransitionEndRender(reason = "gallery-transition-end") {
       scheduleGalleryHiddenRender(reason);
       return;
     }
+    if (state.cameraCaptureInProgress) {
+      scheduleGalleryCaptureEndRender(reason);
+      return;
+    }
     window.requestAnimationFrame(() => {
-      if ((!state.galleryDirty && state.galleryRenderedCount) || !isGallerySurfaceVisible()) {
+      if (
+        (!state.galleryDirty && state.galleryRenderedCount)
+        || !isGallerySurfaceVisible()
+        || state.cameraCaptureInProgress
+      ) {
+        if (state.galleryDirty && state.cameraCaptureInProgress) {
+          scheduleGalleryCaptureEndRender(reason);
+        }
         return;
       }
       const waitMs = performance.now() - scheduledAt;
@@ -5488,6 +6342,7 @@ function scheduleGalleryFrameRender(reason = "gallery-frame") {
 
 function renderGallery(options = {}) {
   const renderStartedAt = performance.now();
+  resetGalleryThumbnailObserver();
   for (const url of state.galleryObjectUrls) {
     URL.revokeObjectURL(url);
   }
@@ -5519,7 +6374,9 @@ function renderGallery(options = {}) {
   }
 
   const renderedItems = visibleItems.slice(windowInfo.start, windowInfo.end);
-  const priorityImageCount = Math.max(getGalleryGridColumnCount() * 4, GALLERY_RENDER_BATCH_SIZE);
+  const priorityImageCount = isGallerySurfaceVisible()
+    ? Math.max(getGalleryGridColumnCount() * 2, 4)
+    : 0;
   renderedItems.forEach((item, index) => {
     fragment.append(createGalleryCard(item, {
       priorityImage: index < priorityImageCount,
@@ -5556,6 +6413,108 @@ function renderGallery(options = {}) {
     });
   }
   return renderMs;
+}
+
+function resetGalleryThumbnailObserver() {
+  state.galleryThumbnailObserver?.disconnect();
+  state.galleryThumbnailObserver = null;
+  state.galleryThumbnailLoadGeneration += 1;
+  state.galleryThumbnailLoadQueue = [];
+  for (const image of state.galleryThumbnailActiveImages) {
+    image.__konoGalleryThumbnailFinish?.();
+    if (!image.complete) {
+      image.removeAttribute("src");
+    }
+  }
+  state.galleryThumbnailActiveImages.clear();
+  state.galleryThumbnailLoadsActive = 0;
+}
+
+function pumpGalleryThumbnailLoads() {
+  const generation = state.galleryThumbnailLoadGeneration;
+  const concurrency = getNativePlatform() === "android" ? GALLERY_ANDROID_THUMBNAIL_LOADS : 6;
+  while (state.galleryThumbnailLoadsActive < concurrency && state.galleryThumbnailLoadQueue.length) {
+    const task = state.galleryThumbnailLoadQueue.shift();
+    if (!task || task.generation !== generation) {
+      continue;
+    }
+    const { image, load } = task;
+    state.galleryThumbnailLoadsActive += 1;
+    state.galleryThumbnailActiveImages.add(image);
+    let settled = false;
+    const timeoutId = window.setTimeout(() => finish(), 10_000);
+    const finish = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      window.clearTimeout(timeoutId);
+      image.removeEventListener("load", finish);
+      image.removeEventListener("error", finish);
+      delete image.__konoGalleryThumbnailFinish;
+      state.galleryThumbnailActiveImages.delete(image);
+      if (generation !== state.galleryThumbnailLoadGeneration) {
+        return;
+      }
+      state.galleryThumbnailLoadsActive = Math.max(0, state.galleryThumbnailLoadsActive - 1);
+      window.setTimeout(pumpGalleryThumbnailLoads, 0);
+    };
+    image.__konoGalleryThumbnailFinish = finish;
+    image.addEventListener("load", finish, { once: true });
+    image.addEventListener("error", finish, { once: true });
+    try {
+      load();
+    } catch (error) {
+      console.error(error);
+      finish();
+    }
+  }
+}
+
+function queueGalleryThumbnailLoad(image, load) {
+  state.galleryThumbnailLoadQueue.push({
+    image,
+    load,
+    generation: state.galleryThumbnailLoadGeneration,
+  });
+  pumpGalleryThumbnailLoads();
+}
+
+function getGalleryThumbnailObserver() {
+  if (state.galleryThumbnailObserver || typeof IntersectionObserver !== "function") {
+    return state.galleryThumbnailObserver;
+  }
+  state.galleryThumbnailObserver = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) {
+        continue;
+      }
+      const image = entry.target;
+      state.galleryThumbnailObserver?.unobserve(image);
+      const load = image.__konoGalleryThumbnailLoad;
+      delete image.__konoGalleryThumbnailLoad;
+      image.removeAttribute("data-gallery-thumbnail-deferred");
+      if (load) {
+        queueGalleryThumbnailLoad(image, load);
+      }
+    }
+  }, {
+    root: mobileGallery,
+    rootMargin: "320px 0px",
+    threshold: 0.01,
+  });
+  return state.galleryThumbnailObserver;
+}
+
+function loadGalleryThumbnailNearViewport(image, load) {
+  const observer = getGalleryThumbnailObserver();
+  if (!observer) {
+    queueGalleryThumbnailLoad(image, load);
+    return;
+  }
+  image.dataset.galleryThumbnailDeferred = "true";
+  image.__konoGalleryThumbnailLoad = load;
+  observer.observe(image);
 }
 
 function createGalleryCard(item, options = {}) {
@@ -5611,8 +6570,13 @@ function createGalleryCard(item, options = {}) {
     applyGalleryCardAspectRatio(card, item);
     card.classList.toggle("is-landscape", isGalleryItemLandscape(item));
   });
-  image.addEventListener("error", () => handleGalleryImageError(item, card));
-  setGalleryThumbnailImage(item, image, card);
+  image.addEventListener("error", () => handleGalleryImageError(item, card, image));
+  const loadThumbnail = () => setGalleryThumbnailImage(item, image, card);
+  if (options.priorityImage) {
+    queueGalleryThumbnailLoad(image, loadThumbnail);
+  } else {
+    loadGalleryThumbnailNearViewport(image, loadThumbnail);
+  }
 
   button.append(image);
   if (state.gallerySelectedItemKeys.has(itemKey)) {
@@ -5688,7 +6652,10 @@ function getGalleryVirtualTotal(loadedCount = getGalleryVisibleItems().length) {
 }
 
 function shouldVirtualizeGallery(totalItems = getGalleryVirtualTotal()) {
-  return state.galleryDisplayLimit === "infinite" && totalItems > GALLERY_VIRTUAL_MIN_ITEMS;
+  // Equal-row spacer math is invalid for variable-height masonry cards and
+  // caused gaps and scroll jumps. Infinite mode remains explicitly experimental.
+  void totalItems;
+  return false;
 }
 
 function getGalleryGridColumnCount() {
@@ -5804,34 +6771,52 @@ function applyGalleryCardAspectRatio(card, item) {
 
 function getGalleryItemRowSpan(item, aspect = getGalleryItemAspectRatio(item)) {
   const columns = state.galleryTwoColumn ? 3 : 2;
-  const viewportWidth = Math.max(320, galleryGrid.clientWidth || mobileGallery.clientWidth || window.innerWidth || 390);
   const styles = window.getComputedStyle(galleryGrid);
+  const measuredWidth = galleryGrid.clientWidth
+    || mobileGallery.clientWidth
+    || Number.parseFloat(styles.width)
+    || window.innerWidth
+    || 390;
+  const viewportWidth = Math.max(1, measuredWidth);
   const paddingX = (Number.parseFloat(styles.paddingLeft) || 0) + (Number.parseFloat(styles.paddingRight) || 0);
   const gap = getGalleryGridGapPx();
-  const itemWidth = Math.max(96, (viewportWidth - paddingX - gap * Math.max(0, columns - 1)) / columns);
+  const itemWidth = Math.max(1, (viewportWidth - paddingX - gap * Math.max(0, columns - 1)) / columns);
   const safeAspect = Math.max(0.35, Math.min(2.4, Number(aspect) || GALLERY_THUMBNAIL_ASPECT_RATIO));
   const targetHeight = itemWidth / safeAspect;
-  return Math.max(12, Math.ceil((targetHeight + gap) / (GALLERY_GRID_ROW_HEIGHT + gap)));
+  return Math.max(1, Math.ceil((targetHeight + gap) / (GALLERY_GRID_ROW_HEIGHT + gap)));
 }
 
-function handleGalleryImageError(item, card) {
+function handleGalleryImageError(item, card, image = card?.querySelector("img")) {
   debugEvent("gallery:image-error", {
     id: item.id,
     filename: item.filename,
     fileBacked: isNativeGalleryItem(item),
   });
-  card.remove();
-  if (hasNativeGalleryFile(item)) {
-    getNativeBridge()?.deleteGalleryItem?.({ fileUrl: item.fileUrl }).catch((error) => console.error(error));
+
+  if (image && image.dataset.fullImageFallback !== "true") {
+    let fallbackUrl = "";
+    if (item.fileUrl && item.fileUrl !== item.thumbnailFileUrl) {
+      fallbackUrl = getGalleryFileUrl(item.fileUrl, item.cacheBust);
+    } else if (item.blob) {
+      fallbackUrl = URL.createObjectURL(item.blob);
+      state.galleryObjectUrls.push(fallbackUrl);
+    }
+    if (fallbackUrl) {
+      image.dataset.fullImageFallback = "true";
+      image.src = fallbackUrl;
+      return;
+    }
   }
-  deleteGalleryItemRecord(item)
-    .then(() => {
-      removeGalleryItemFromState(item);
-      if (state.favoriteCameraDrawerOpen) {
-        renderFavoriteCameraDrawer();
-      }
-    })
-    .catch((error) => console.error(error));
+
+  card?.classList.add("is-preview-unavailable");
+  image?.removeAttribute("src");
+  const button = card?.querySelector("button");
+  if (button && !button.querySelector(".mobile-gallery__preview-error")) {
+    const placeholder = document.createElement("span");
+    placeholder.className = "mobile-gallery__preview-error";
+    placeholder.textContent = "Preview unavailable";
+    button.append(placeholder);
+  }
 }
 
 async function renderMoreGalleryItemsIfNeeded() {
@@ -5956,6 +6941,17 @@ function getGalleryItemUrl(item) {
   return "";
 }
 
+function getGalleryViewerItemUrl(item) {
+  if (item?.blob) {
+    if (state.selectedGalleryObjectUrl) {
+      URL.revokeObjectURL(state.selectedGalleryObjectUrl);
+    }
+    state.selectedGalleryObjectUrl = URL.createObjectURL(item.blob);
+    return state.selectedGalleryObjectUrl;
+  }
+  return item?.fileUrl ? getGalleryFileUrl(item.fileUrl, item.cacheBust) : "";
+}
+
 function handleGalleryViewerImageError(item, token) {
   if (token !== state.selectedGalleryLoadToken || !item) {
     return;
@@ -6018,12 +7014,9 @@ function showGalleryViewerItem(item, options = {}) {
   applyGalleryViewerMediaAspect(item);
   const loadToken = ++state.selectedGalleryLoadToken;
   galleryViewerImage.dataset.loadToken = String(loadToken);
-  const url = getGalleryItemUrl(item);
+  const url = getGalleryViewerItemUrl(item);
   if (!url) {
     return false;
-  }
-  if (item.blob) {
-    state.selectedGalleryObjectUrl = url;
   }
   revealGalleryViewerForToken(loadToken, options);
   if (isGalleryVideoItem(item) && galleryViewerVideo) {
@@ -6118,7 +7111,11 @@ function isGalleryGifItem(item) {
 }
 
 function getGalleryPresetFilters() {
-  return state.filters.filter((filter) => filter.filename && state.filterMap.has(filter.filename));
+  const filters = state.filters.filter((filter) => filter.filename && state.filterMap.has(filter.filename));
+  return [
+    ...filters.filter((filter) => state.favoriteCameraFilenames.has(filter.filename)),
+    ...filters.filter((filter) => !state.favoriteCameraFilenames.has(filter.filename)),
+  ];
 }
 
 function syncGalleryPresetSelect(item) {
@@ -6126,9 +7123,9 @@ function syncGalleryPresetSelect(item) {
     return;
   }
   galleryPresetSelect.innerHTML = "";
-  if (isGalleryVideoItem(item)) {
+  if (isGalleryVideoItem(item) || isGalleryGifItem(item)) {
     galleryPresetSelect.disabled = true;
-    galleryPresetSelect.title = "Video preset editing is not available.";
+    galleryPresetSelect.title = "Preset editing is available for still photos only.";
     return;
   }
   const currentFilename = getFilterFilenameFromGalleryItem(item);
@@ -6147,7 +7144,7 @@ function syncGalleryPresetSelect(item) {
   }
   galleryPresetSelect.disabled = !galleryPresetSelect.options.length;
   galleryPresetSelect.title = favoriteCount
-    ? "Favorite cameras are marked with a star. Order matches camera mode."
+    ? "Favorite cameras appear first. Each group follows camera-mode order."
     : "Order matches camera mode.";
 }
 
@@ -6283,7 +7280,8 @@ async function deleteSelectedGalleryItem() {
 }
 
 async function deleteGalleryItemFromApp(item) {
-  if (hasNativeGalleryFile(item)) {
+  const nativeItem = hasNativeGalleryFile(item);
+  if (nativeItem) {
     try {
       const result = await getNativeBridge()?.deleteGalleryItem?.({ fileUrl: item.fileUrl });
       debugEvent("native-gallery:delete", {
@@ -6291,6 +7289,9 @@ async function deleteGalleryItemFromApp(item) {
         filename: item.filename,
         deleted: Boolean(result?.deleted),
       });
+      if (!result?.deleted) {
+        throw new Error("Native gallery file was not deleted.");
+      }
     } catch (error) {
       console.error(error);
       debugEvent("native-gallery:delete-error", {
@@ -6298,9 +7299,21 @@ async function deleteGalleryItemFromApp(item) {
         filename: item.filename,
         message: error?.message ?? String(error),
       });
+      throw error;
     }
   }
-  await deleteGalleryItemRecord(item);
+  if (nativeItem) {
+    await deleteGalleryItemRecord(item).catch((error) => {
+      console.error(error);
+      debugEvent("gallery:mirror-delete-error", {
+        id: item.id,
+        filename: item.filename,
+        message: error?.message ?? String(error),
+      });
+    });
+  } else {
+    await deleteGalleryItemRecord(item, { required: true });
+  }
   removeGalleryItemFromState(item);
 }
 
@@ -6313,24 +7326,45 @@ async function deleteSelectedGalleryItemsFromApp() {
   }
 
   const confirmed = window.confirm(
-    `Delete ${items.length} ${items.length === 1 ? "image" : "images"} from the app gallery? This will not delete photos from iOS Photos.`,
+    `Delete ${items.length} ${items.length === 1 ? "image" : "images"} from the app gallery? This will not delete photos from the device ${getNativePhotoLibraryName()}.`,
   );
   if (!confirmed) {
     return;
   }
 
+  let deletedCount = 0;
+  let failedCount = 0;
   for (const item of items) {
-    await deleteGalleryItemFromApp(item);
+    try {
+      await deleteGalleryItemFromApp(item);
+      deletedCount += 1;
+    } catch (error) {
+      failedCount += 1;
+      console.error(error);
+    }
   }
-  const deletedCount = items.length;
   state.gallerySelectionMode = false;
   state.gallerySelectedItemKeys.clear();
   updateGallerySelectionUi();
   renderGalleryWhenTransitionSafe("gallery-delete-selection");
-  setStatus(`Deleted ${deletedCount} ${deletedCount === 1 ? "image" : "images"} from app gallery.`);
+  setStatus(failedCount
+    ? `Deleted ${deletedCount} ${deletedCount === 1 ? "image" : "images"}; ${failedCount} could not be deleted.`
+    : `Deleted ${deletedCount} ${deletedCount === 1 ? "image" : "images"} from app gallery.`);
 }
 
 async function saveSelectedGalleryItem() {
+  if (state.gallerySaveInProgress) return;
+  state.gallerySaveInProgress = true;
+  gallerySaveButton.disabled = true;
+  try {
+    await exportSelectedGalleryItem();
+  } finally {
+    state.gallerySaveInProgress = false;
+    gallerySaveButton.disabled = false;
+  }
+}
+
+async function exportSelectedGalleryItem() {
   const item = state.selectedGalleryItem;
   if (!item) {
     return;
@@ -6410,6 +7444,8 @@ async function replaceSelectedGalleryItemWithDraft(item, draft) {
       dataUrl: await blobToDataUrl(draft.blob),
       filename: draft.filename ?? item.filename,
       cameraName: draft.cameraName ?? item.cameraName ?? "camera",
+      filterFilename: draft.filterFilename ?? item.filterFilename ?? "",
+      ...(draft.editRecipe ? { editRecipe: draft.editRecipe } : {}),
     });
     nextItem = {
       ...(result?.item ?? item),
@@ -6431,14 +7467,17 @@ async function replaceSelectedGalleryItemWithDraft(item, draft) {
   }
 
   replaceGalleryItem(item, nextItem);
-  state.selectedGalleryItem = nextItem;
-  if (galleryViewerCamera) {
-    const cameraName = resolveGalleryCameraName(nextItem);
-    galleryViewerCamera.textContent = cameraName ? `Shot with ${cameraName}` : "Camera unavailable";
+  // A completed export belongs to its source, not whichever viewer is now open.
+  if (state.selectedGalleryItem === item && state.galleryPresetDraft === draft) {
+    state.selectedGalleryItem = nextItem;
+    if (galleryViewerCamera) {
+      const cameraName = resolveGalleryCameraName(nextItem);
+      galleryViewerCamera.textContent = cameraName ? `Shot with ${cameraName}` : "Camera unavailable";
+    }
+    clearGalleryPresetDraft();
+    showGalleryViewerItem(nextItem);
+    syncGalleryPresetSelect(nextItem);
   }
-  clearGalleryPresetDraft();
-  showGalleryViewerItem(nextItem);
-  syncGalleryPresetSelect(nextItem);
   renderGalleryWhenTransitionSafe("gallery-save-edited-item");
   if (state.favoriteCameraDrawerOpen) {
     renderFavoriteCameraDrawer();
@@ -6495,12 +7534,22 @@ function getGalleryOriginalUrl(item) {
   if (item.originalFileUrl) {
     return getGalleryFileUrl(item.originalFileUrl);
   }
+  if (item.blob) {
+    if (state.galleryPresetPreviewObjectUrl) {
+      URL.revokeObjectURL(state.galleryPresetPreviewObjectUrl);
+    }
+    state.galleryPresetPreviewObjectUrl = URL.createObjectURL(item.blob);
+    return state.galleryPresetPreviewObjectUrl;
+  }
   return getGalleryItemUrl(item);
 }
 
 async function getGalleryOriginalBlob(item) {
   if (item.originalBlob) {
     return item.originalBlob;
+  }
+  if (item.blob && !item.originalFileUrl) {
+    return item.blob;
   }
   const sourceUrl = getGalleryOriginalUrl(item);
   if (!sourceUrl) {
@@ -6575,8 +7624,8 @@ async function applyGalleryPresetToSelectedItem(filename) {
   if (!item || !filter) {
     return;
   }
-  if (isGalleryVideoItem(item)) {
-    setStatus("Video preset editing is not available.");
+  if (isGalleryVideoItem(item) || isGalleryGifItem(item)) {
+    setStatus("Preset editing is available for still photos only.");
     syncGalleryPresetSelect(item);
     return;
   }
@@ -6596,11 +7645,10 @@ async function applyGalleryPresetToSelectedItem(filename) {
 
     const effects = getFilterDefaultEffects(filename);
     const importedEffects = getDefaultImportedEffects();
-    rerollOverlaySelections();
-    const overlaySelections = cloneOverlaySelections(state.overlaySelections);
+    const overlaySelections = createRandomOverlaySelections();
     const cameraName = filter.name ?? "camera";
     const outputFilename = `analoguecam-${filter.filename}-${Date.now()}.jpg`;
-    const nativeDraft = await processGalleryPresetDraftWithNativeStack({
+    const renderJob = {
       item,
       originalBlob,
       filename,
@@ -6610,19 +7658,9 @@ async function applyGalleryPresetToSelectedItem(filename) {
       overlaySelections,
       outputFilename,
       cameraName,
-    });
-    const draft = nativeDraft ?? await processGalleryPresetDraftWithWebStack({
-      item,
-      originalBlob,
-      filename,
-      filter,
-      effects,
-      importedEffects,
-      overlaySelections,
-      outputFilename,
-      cameraName,
-    });
-    if (renderToken !== state.galleryPresetRenderToken) {
+    };
+    const draft = await enqueueGalleryPresetDraftRender(renderToken, renderJob);
+    if (!draft || renderToken !== state.galleryPresetRenderToken) {
       return;
     }
 
@@ -6642,7 +7680,7 @@ async function applyGalleryPresetToSelectedItem(filename) {
     console.error(error);
     setStatus("Failed to preview preset.");
     syncGalleryPresetSelect(item);
-    const fallbackUrl = getGalleryItemUrl(item);
+    const fallbackUrl = getGalleryOriginalUrl(item);
     if (fallbackUrl) {
       galleryViewerImage.src = fallbackUrl;
     }
@@ -6651,10 +7689,27 @@ async function applyGalleryPresetToSelectedItem(filename) {
       state.galleryPresetProcessing = false;
       galleryViewerImage.classList.remove("is-processing", "is-processing-bnw");
       if (galleryPresetSelect) {
-        galleryPresetSelect.disabled = !galleryPresetSelect.options.length;
+        galleryPresetSelect.disabled = isGalleryVideoItem(item) || isGalleryGifItem(item) || !galleryPresetSelect.options.length;
       }
     }
   }
+}
+
+function enqueueGalleryPresetDraftRender(renderToken, job) {
+  const run = state.galleryPresetRenderChain
+    .catch(() => null)
+    .then(async () => {
+      if (renderToken !== state.galleryPresetRenderToken) {
+        return null;
+      }
+      const nativeDraft = await processGalleryPresetDraftWithNativeStack(job);
+      if (renderToken !== state.galleryPresetRenderToken) {
+        return null;
+      }
+      return nativeDraft ?? processGalleryPresetDraftWithWebStack(job);
+    });
+  state.galleryPresetRenderChain = run.catch(() => null);
+  return run;
 }
 
 async function processGalleryPresetDraftWithNativeStack(job) {
@@ -6694,6 +7749,7 @@ async function processGalleryPresetDraftWithNativeStack(job) {
     filename: result.filename ?? job.outputFilename,
     filterFilename: job.filename,
     cameraName: job.cameraName,
+    editRecipe: result.editRecipe ?? null,
   };
 }
 
@@ -7619,7 +8675,10 @@ function compositeCameraStackOverlays(context, cameraOverlays) {
 }
 
 function isFrameDisabledCamera(filter) {
-  return filter?.name === "620 B" || filter?.id === 51;
+  return filter?.name === "McDonald’s"
+    || filter?.id === 49
+    || filter?.name === "620 B"
+    || filter?.id === 51;
 }
 
 function isFrameCroppedToPhotoCamera(filter) {
@@ -8259,6 +9318,10 @@ function warmGalleryForOpening(reason = "camera-gallery-open") {
 }
 
 function primeGalleryDuringCapture(reason = "capture") {
+  if (reason === "camera-capture") {
+    preloadGalleryInBackground(reason);
+    return;
+  }
   if (state.galleryLoaded) {
     scheduleGalleryHiddenRender(reason);
     preloadGalleryThumbnailImages(state.galleryItems, Math.min(GALLERY_THUMBNAIL_PRELOAD_MAX, GALLERY_RENDER_BATCH_SIZE));
@@ -8335,6 +9398,8 @@ function openGalleryFromCamera(options = {}) {
     setStatus(state.videoCaptureInProgress ? "Recording video. Release shutter to stop." : "Recording GIF. Wait for it to finish.");
     return false;
   }
+
+  setNativeCloudSyncMode("gallery");
 
   if (state.cameraCaptureInProgress && !options.force) {
     primeGalleryDuringCapture(reason);
@@ -8420,6 +9485,7 @@ function openGalleryFromCamera(options = {}) {
 }
 
 function openCameraFromGallery(options = {}) {
+  setNativeCloudSyncMode("camera");
   if (!isMobileView()) {
     startCamera().catch((error) => console.error(error));
     return;
@@ -8460,11 +9526,68 @@ function openCameraFromGallery(options = {}) {
   scheduleGalleryCameraReturnFinish(nextReturnToken, reason, returnStartedAt);
 }
 
+function openGalleryFromSettings() {
+  setNativeCloudSyncMode("gallery");
+  state.mobileSettingsOpen = false;
+  state.mobileSettingsReturnPage = "gallery";
+  updateMobileCameraState();
+  loadGalleryOnDemand().catch((error) => console.error(error));
+}
+
+function handleInAppBack() {
+  debugEvent("navigation:back", {
+    viewer: Boolean(state.selectedGalleryItem),
+    selection: state.gallerySelectionMode,
+    cameraList: state.cameraListOpen,
+    favorites: state.favoriteCameraDrawerOpen,
+    settings: state.mobileSettingsOpen,
+    camera: state.cameraActive || state.cameraStarting,
+  });
+
+  if (state.selectedGalleryItem || !galleryViewer.hidden) {
+    closeGalleryItem();
+    return;
+  }
+  if (state.gallerySelectionMode) {
+    exitGallerySelectionMode();
+    return;
+  }
+  if (state.cameraListOpen) {
+    setCameraListOpen(false);
+    return;
+  }
+  if (state.favoriteCameraDrawerOpen) {
+    setFavoriteCameraDrawerOpen(false);
+    return;
+  }
+
+  const openAdvancedSettings = document.querySelector(".advanced-settings-panel[open]");
+  if (state.mobileSettingsOpen && openAdvancedSettings instanceof HTMLDetailsElement) {
+    openAdvancedSettings.open = false;
+    return;
+  }
+
+  if (state.mobileSettingsOpen) {
+    if (state.mobileSettingsReturnPage === "camera") {
+      state.mobileSettingsOpen = false;
+      openCameraFromGallery({ reason: "android-back-settings" });
+    } else {
+      openGalleryFromSettings();
+    }
+    return;
+  }
+
+  if (!state.cameraActive && !state.cameraStarting && !state.cameraStopping) {
+    openCameraFromGallery({ reason: "android-back-gallery" });
+  }
+}
+
 function prepareCameraReturnFromGallery(reason = "gallery-swipe-prewarm") {
   if (!isMobileView() || state.gallerySwipe.prewarmStarted || state.cameraActive || state.cameraStarting) {
     return;
   }
   state.gallerySwipe.prewarmStarted = true;
+  setNativeCloudSyncMode("camera");
   state.gallerySwipe.prewarmReason = reason;
   clearGalleryCameraReturnTimer();
   const returnStartedAt = performance.now();
@@ -8500,6 +9623,7 @@ function cancelPreparedCameraReturnFromGallery(reason = "gallery-swipe-cancel") 
   state.gallerySwipe.prewarmReason = "";
   state.gallerySwipe.prewarmStartedAt = 0;
   state.gallerySwipe.prewarmToken = 0;
+  setNativeCloudSyncMode("gallery");
   clearGalleryCameraReturnTimer();
   document.body.classList.remove("gallery-camera-returning");
   mobileGallery.style.transition = "";
@@ -9237,7 +10361,9 @@ function debugEvent(type, details = null) {
   if (state.debug.events.length > DEBUG_EVENT_LIMIT) {
     state.debug.events.splice(0, state.debug.events.length - DEBUG_EVENT_LIMIT);
   }
-  persistDebugHistory();
+  if (debugPersistTimer === null) {
+    debugPersistTimer = window.setTimeout(() => persistDebugHistory(), 1000);
+  }
 }
 
 function getLatestNativeTimingEvent() {
@@ -9340,6 +10466,12 @@ function buildDebugReport() {
         metrics: latestNativeTiming.details.metrics,
       }
       : null,
+    hardwareShutter: {
+      native: state.debug.lastHardwareShutterNative,
+      latestNativeEvent: state.debug.lastHardwareShutterNativeEvent ?? null,
+      latestCaptureRequest: state.debug.lastHardwareShutterResult,
+      shortCode: hardwareShutterDebugCode?.textContent ?? null,
+    },
     debugHistory: {
       sessionId: DEBUG_SESSION_ID,
       persisted: true,
@@ -9384,7 +10516,7 @@ function buildDebugReport() {
       displayLimit: state.galleryDisplayLimit,
       displayLimitCount: Number.isFinite(getGalleryDisplayLimitCount()) ? getGalleryDisplayLimitCount() : "infinite",
       metadataWindowStart: state.galleryWindowStartOffset,
-      metadataWindowMax: GALLERY_METADATA_WINDOW_SIZE,
+      metadataWindowMax: null,
       virtualStart: state.galleryVirtualAbsoluteStart,
       virtualEnd: state.galleryVirtualAbsoluteEnd,
       nativeOffset: state.nativeGalleryOffset,
@@ -9402,14 +10534,17 @@ function buildDebugReport() {
   }, null, 2);
 }
 
-function refreshDebugReport() {
+async function refreshDebugReport() {
+  await refreshNativeHardwareShutterDebug().catch((error) => {
+    console.warn("Unable to refresh hardware shutter diagnostics.", error);
+  });
   if (debugReport) {
     debugReport.value = buildDebugReport();
   }
 }
 
 async function copyDebugReport() {
-  refreshDebugReport();
+  await refreshDebugReport();
   if (!debugReport) {
     return;
   }
@@ -9561,12 +10696,18 @@ async function loadOverlayImage(path) {
   }
 }
 
+function createRandomOverlaySelections() {
+  return {
+    grain: Math.floor(Math.random() * 997),
+    dust: Math.floor(Math.random() * NOMO_OVERLAY_PATHS.dust.length),
+    lightLeak: Math.floor(Math.random() * NOMO_OVERLAY_PATHS.lightLeak.length),
+    vignette: Math.floor(Math.random() * 997),
+    stackTransform: Math.floor(Math.random() * 9973),
+  };
+}
+
 function rerollOverlaySelections() {
-  state.overlaySelections.grain = Math.floor(Math.random() * 997);
-  state.overlaySelections.dust = Math.floor(Math.random() * NOMO_OVERLAY_PATHS.dust.length);
-  state.overlaySelections.lightLeak = Math.floor(Math.random() * NOMO_OVERLAY_PATHS.lightLeak.length);
-  state.overlaySelections.vignette = Math.floor(Math.random() * 997);
-  state.overlaySelections.stackTransform = Math.floor(Math.random() * 9973);
+  state.overlaySelections = createRandomOverlaySelections();
 }
 
 function clamp01(value) {
@@ -9738,6 +10879,66 @@ function clearShutterLongPressTimer() {
   state.shutterLongPressPointerId = null;
 }
 
+function clearHardwareShutterLongPressTimer() {
+  if (state.hardwareShutterLongPressTimer) {
+    window.clearTimeout(state.hardwareShutterLongPressTimer);
+    state.hardwareShutterLongPressTimer = 0;
+  }
+}
+
+function beginHardwareShutterLongPress(source = "programmableKey") {
+  if (state.hardwareShutterPressActive) {
+    return false;
+  }
+  clearHardwareShutterLongPressTimer();
+  state.hardwareShutterPressActive = true;
+  state.hardwareShutterLongPressTriggered = false;
+  state.hardwareShutterPressSource = source;
+  state.hardwareShutterLongPressTimer = window.setTimeout(() => {
+    state.hardwareShutterLongPressTimer = 0;
+    if (!state.hardwareShutterPressActive) return;
+    state.hardwareShutterLongPressTriggered = true;
+    debugEvent("hardware-shutter:long-press", { source, action: state.shutterLongPressAction });
+    handleShutterLongPressAction();
+  }, SHUTTER_LONG_PRESS_MS);
+  return true;
+}
+
+function endHardwareShutterLongPress(source = state.hardwareShutterPressSource || "programmableKey") {
+  if (!state.hardwareShutterPressActive) {
+    return false;
+  }
+  const wasLongPress = state.hardwareShutterLongPressTriggered;
+  const hadPendingTap = Boolean(state.hardwareShutterLongPressTimer);
+  clearHardwareShutterLongPressTimer();
+  state.hardwareShutterPressActive = false;
+  state.hardwareShutterLongPressTriggered = false;
+  state.hardwareShutterPressSource = "";
+  if (wasLongPress) {
+    if (state.shutterLongPressAction === "video" || state.videoCaptureInProgress) {
+      stopNativeVideoRecording("hardware-release").catch((error) => console.error(error));
+    }
+    return true;
+  }
+  return hadPendingTap && requestCameraCapture({ source: `hardware:${source}` });
+}
+
+function cancelHardwareShutterLongPress(source = state.hardwareShutterPressSource || "programmableKey") {
+  if (!state.hardwareShutterPressActive) {
+    return false;
+  }
+  const wasLongPress = state.hardwareShutterLongPressTriggered;
+  clearHardwareShutterLongPressTimer();
+  state.hardwareShutterPressActive = false;
+  state.hardwareShutterLongPressTriggered = false;
+  state.hardwareShutterPressSource = "";
+  if (wasLongPress && (state.shutterLongPressAction === "video" || state.videoCaptureInProgress)) {
+    stopNativeVideoRecording("hardware-cancel").catch((error) => console.error(error));
+  }
+  debugEvent("hardware-shutter:gesture-cancelled", { source });
+  return true;
+}
+
 function releaseShutterPointerCapture(event) {
   const target = event?.currentTarget;
   if (!target || event?.pointerId == null || !target.releasePointerCapture) {
@@ -9836,17 +11037,21 @@ cameraFacingToggleButton.addEventListener("click", () => {
 });
 cameraCropToggleButton.addEventListener("click", toggleCameraCropMode);
 stopCameraButton.addEventListener("click", stopCamera);
-cameraSettingsButton.addEventListener("click", () => stopCamera({ settings: true }));
+cameraSettingsButton.addEventListener("click", () => {
+  state.mobileSettingsReturnPage = "camera";
+  stopCamera({ settings: true });
+  setupNativeCloudSyncSettings().catch((error) => console.error(error));
+});
 galleryCameraButton.addEventListener("click", () => openCameraFromGallery({ reason: "gallery-camera-button" }));
 gallerySettingsButton.addEventListener("click", () => {
+  setNativeCloudSyncMode("camera");
+  state.mobileSettingsReturnPage = "gallery";
   state.mobileSettingsOpen = true;
   updateMobileCameraState();
+  setupNativeCloudSyncSettings().catch((error) => console.error(error));
+  refreshNativeHardwareShutterDebug().catch(() => {});
 });
-settingsGalleryButton.addEventListener("click", () => {
-  state.mobileSettingsOpen = false;
-  updateMobileCameraState();
-  loadGalleryOnDemand().catch((error) => console.error(error));
-});
+settingsGalleryButton.addEventListener("click", openGalleryFromSettings);
 galleryTwoColumnToggle.addEventListener("change", () => {
   state.galleryTwoColumn = galleryTwoColumnToggle.checked;
   writeStoredGalleryTwoColumn(state.galleryTwoColumn);
@@ -9870,6 +11075,9 @@ galleryDisplayLimitSelect?.addEventListener("change", () => {
   setStatus(state.galleryDisplayLimit === "infinite"
     ? "Gallery limit set to Infinite. This is experimental."
     : "Gallery image limit updated.");
+});
+cloudSyncSaveButton?.addEventListener("click", () => {
+  saveNativeCloudSyncSettings().catch((error) => console.error(error));
 });
 themeSelect?.addEventListener("change", () => {
   state.theme = THEME_VALUES.has(themeSelect.value) ? themeSelect.value : "system";
@@ -9911,7 +11119,9 @@ focalLabelToggle?.addEventListener("change", () => {
   syncFocalLabelSetting();
   setStatus(state.focalLabelEnabled ? "Focal length label enabled." : "Focal length label disabled.");
 });
-refreshDebugButton?.addEventListener("click", refreshDebugReport);
+refreshDebugButton?.addEventListener("click", () => {
+  refreshDebugReport().catch((error) => console.error(error));
+});
 copyDebugButton?.addEventListener("click", () => {
   copyDebugReport().catch((error) => {
     console.error(error);
@@ -9938,9 +11148,7 @@ shutterLongPressActionSelect?.addEventListener("change", () => {
   syncShutterLongPressSettings();
   setStatus(state.shutterLongPressAction === "gif"
     ? "Long press shutter set to GIF mode."
-    : state.shutterLongPressAction === "video"
-    ? "Long press shutter set to video mode."
-    : "Long press shutter set to out of focus mode.");
+    : "Long press shutter will focus, take one photo, then restore autofocus.");
 });
 gifDurationSelect?.addEventListener("change", () => {
   state.gifDuration = GIF_DURATION_VALUES.has(gifDurationSelect.value) ? gifDurationSelect.value : "2";
@@ -9958,7 +11166,7 @@ focusDistanceSelect?.addEventListener("change", () => {
   state.focusDistance = FOCUS_DISTANCE_VALUES.has(focusDistanceSelect.value) ? focusDistanceSelect.value : "closest";
   writeStoredFocusDistance(state.focusDistance);
   syncShutterLongPressSettings();
-  setStatus(state.focusDistance === "far" ? "Out of focus mode will lock far." : "Out of focus mode will lock close.");
+  setStatus(state.focusDistance === "far" ? "Long press will take one far-focus photo." : "Long press will take one close-focus photo.");
 });
 galleryDeleteButton.addEventListener("click", closeGalleryItem);
 galleryViewerImage.addEventListener("click", (event) => event.stopPropagation());
@@ -10093,7 +11301,9 @@ document.addEventListener("visibilitychange", () => {
     restoreCameraModeFromLifecycle("visibility-visible");
     return;
   }
+  cancelHardwareShutterLongPress("visibility-hidden");
   prepareCameraModeForLifecycle("visibility-hidden");
+  setNativeCloudSyncMode("camera").catch(() => {});
   if (state.videoCaptureInProgress) {
     stopNativeVideoRecording("visibility-hidden").finally(() => {
       stopCamera({ force: true, keepCameraMode: true, skipGalleryLoad: true });
@@ -10108,7 +11318,9 @@ window.addEventListener("pagehide", () => {
     saveProcessing: state.cameraSaveProcessing,
     queued: state.cameraSaveQueue.length,
   });
+  cancelHardwareShutterLongPress("pagehide");
   prepareCameraModeForLifecycle("pagehide");
+  setNativeCloudSyncMode("camera").catch(() => {});
   if (state.videoCaptureInProgress) {
     stopNativeVideoRecording("pagehide").finally(() => {
       stopCamera({ force: true, keepCameraMode: true, skipGalleryLoad: true });
@@ -10119,6 +11331,7 @@ window.addEventListener("pagehide", () => {
   stopCamera({ force: true, keepCameraMode: true, skipGalleryLoad: true });
   persistDebugHistory();
 });
+window.addEventListener("konoAndroidBack", handleInAppBack);
 window.addEventListener("error", (event) => {
   debugEvent("window:error", {
     message: event.message,
@@ -10133,10 +11346,6 @@ window.addEventListener("unhandledrejection", (event) => {
   });
 });
 installMobileZoomGuards();
-cameraShell.addEventListener("pointerdown", handleCameraSwipeStart);
-cameraShell.addEventListener("pointermove", handleCameraSwipeMove);
-cameraShell.addEventListener("pointerup", handleCameraSwipeEnd);
-cameraShell.addEventListener("pointercancel", handleCameraSwipeEnd);
 workspace.addEventListener("pointerdown", handleCameraSwipeStart);
 workspace.addEventListener("pointermove", handleCameraSwipeMove);
 workspace.addEventListener("pointerup", handleCameraSwipeEnd);

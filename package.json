@@ -1,12 +1,22 @@
 {
   "name": "kono-cam",
   "version": "1.0.0",
-  "description": "KONO CAM analogue camera simulator for web and iOS.",
+  "description": "KONO CAM analogue camera simulator for web, iOS, and Android.",
   "scripts": {
-    "check:web": "node --check web/app.js && node scripts/check-camera-gallery-transitions.mjs && node scripts/check-long-press-modes.mjs && node scripts/check-gallery-viewer-gif-layout.mjs",
+    "check:web": "node --check web/app.js && node --check web/effectCatalog.js && node --check web/spektraGrain.js && node scripts/check-camera-gallery-transitions.mjs && node scripts/check-long-press-modes.mjs && node scripts/check-gallery-viewer-gif-layout.mjs && node scripts/check-stability-hardening.mjs && node scripts/test-gallery-save-races.mjs",
     "ios:copy": "cap copy ios && node scripts/patch-ios-capacitor-config.mjs",
     "ios:sync": "cap sync ios && node scripts/patch-ios-capacitor-config.mjs",
     "ios:open": "cap open ios",
+    "android:copy": "cap copy android && node scripts/prepare-android-assets.mjs",
+    "android:sync": "cap sync android && node scripts/prepare-android-assets.mjs",
+    "android:open": "cap open android",
+    "android:debug": "npm run android:copy && node scripts/run-android-gradle.mjs :app:assembleDebug",
+    "android:check": "npm run check:web && npm run android:copy && node scripts/run-android-gradle.mjs :app:testDebugUnitTest :app:lintDebug :app:assembleDebug",
+    "android:test:device": "node scripts/run-android-gradle.mjs :app:assembleDebugAndroidTest :app:connectedDebugAndroidTest",
+    "android:check:device": "npm run android:check && npm run android:test:device",
+    "android:release": "node scripts/build-android-release.mjs",
+    "macos:build": "node scripts/build-macos-companion.mjs",
+    "macos:test": "swift test --package-path macos/KonoCompanion",
     "altstore:ipa": "node scripts/build-altstore-ipa.mjs",
     "altstore:source": "node scripts/generate-altstore-source.mjs",
     "altstore:github": "node scripts/publish-altstore-github.mjs",
@@ -24,9 +34,13 @@
     "url": "https://github.com/oreogano9/konocam/issues"
   },
   "homepage": "https://github.com/oreogano9/konocam#readme",
+  "engines": {
+    "node": ">=22"
+  },
   "dependencies": {
-    "@capacitor/cli": "^8.3.1",
-    "@capacitor/core": "^8.3.1",
-    "@capacitor/ios": "^8.3.1"
+    "@capacitor/cli": "^8.4.1",
+    "@capacitor/core": "^8.4.1",
+    "@capacitor/android": "^8.4.1",
+    "@capacitor/ios": "^8.4.1"
   }
 }

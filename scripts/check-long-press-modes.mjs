@@ -7,9 +7,29 @@ const nativeSource = readFileSync(new URL("../ios/App/App/AppDelegate.swift", im
 
 const checks = [
   {
-    name: "settings expose long press action, video mode, GIF timing, boomerang, and focus distance",
+    name: "long press mode persists across Android restarts",
+    source: appSource,
+    patterns: [
+      /shutterLongPressAction: readStoredShutterLongPressAction\(\)/,
+      /shutterLongPressActionSelect\?\.addEventListener\("change"[\s\S]*writeStoredShutterLongPressAction\(state\.shutterLongPressAction\)/,
+      /function readStoredShutterLongPressAction\(\)[\s\S]*localStorage\.getItem\(SHUTTER_LONG_PRESS_ACTION_STORAGE_KEY\)/,
+      /function writeStoredShutterLongPressAction\(value\)[\s\S]*localStorage\.setItem\([\s\S]*SHUTTER_LONG_PRESS_ACTION_STORAGE_KEY/,
+    ],
+    reject: /androidPlatform[\s\S]{0,240}state\.shutterLongPressAction = "focus"/,
+  },
+  {
+    name: "settings expose GIF and focus actions while video capture is disabled",
     source: htmlSource,
-    pattern: /id="shutterLongPressActionSelect"[\s\S]*value="gif"[\s\S]*value="video"[\s\S]*value="focus"[\s\S]*id="gifDurationSelect"[\s\S]*value="0\.5"[\s\S]*value="10"[\s\S]*id="gifBoomerangToggle"[\s\S]*id="focusDistanceSelect"[\s\S]*value="closest"[\s\S]*value="far"/,
+    pattern: /id="shutterLongPressActionSelect"[\s\S]*value="gif"[\s\S]*value="focus"[\s\S]*id="gifDurationSelect"[\s\S]*value="0\.5"[\s\S]*value="10"[\s\S]*id="gifBoomerangToggle"[\s\S]*id="focusDistanceSelect"[\s\S]*value="closest"[\s\S]*value="far"/,
+    reject: /<option value="video">/,
+  },
+  {
+    name: "legacy stored video mode migrates to focus mode",
+    source: appSource,
+    patterns: [
+      /const SHUTTER_LONG_PRESS_ACTION_VALUES = new Set\(\["gif", "focus"\]\)/,
+      /if \(value === "video"\)[\s\S]*return "focus"/,
+    ],
   },
   {
     name: "gallery viewer exposes GIF boomerang toggle",
@@ -54,22 +74,18 @@ const checks = [
     ],
   },
   {
-    name: "web dispatches video mode through native start and stop recording",
+    name: "web long press dispatcher cannot start video",
     source: appSource,
-    patterns: [
-      /function handleShutterLongPressAction\(\)[\s\S]*state\.shutterLongPressAction === "video"[\s\S]*startNativeVideoRecording\(\)/,
-      /async function startNativeVideoRecording\(\)[\s\S]*nativeBridge\.startVideoRecording\([\s\S]*filename,[\s\S]*cameraName/,
-      /async function stopNativeVideoRecording\(reason = "release"\)[\s\S]*nativeBridge\.stopVideoRecording\(\{ reason \}\)[\s\S]*insertGalleryItemAtFront\(item\)/,
-      /function endShutterLongPress\(event\)[\s\S]*stopNativeVideoRecording\("release"\)/,
-      /function cancelShutterLongPress\(event\)[\s\S]*stopNativeVideoRecording\("cancel"\)/,
-    ],
+    pattern: /function handleShutterLongPressAction\(\)[\s\S]*state\.shutterLongPressAction === "focus"[\s\S]*requestGifCapture\(\)/,
+    reject: /function handleShutterLongPressAction\(\)[\s\S]{0,500}startNativeVideoRecording\(\)/,
   },
   {
-    name: "web dispatches out of focus mode through native focus lock",
+    name: "web focus mode locks, captures once, and restores autofocus on rejection",
     source: appSource,
     patterns: [
-      /function handleShutterLongPressAction\(\)[\s\S]*state\.shutterLongPressAction === "focus"[\s\S]*lockNativeFocus\(state\.focusDistance\)/,
+      /function handleShutterLongPressAction\(\)[\s\S]*state\.shutterLongPressAction === "focus"[\s\S]*captureWithTemporaryNativeFocus\(state\.focusDistance\)/,
       /async function lockNativeFocus[\s\S]*nativeBridge\.setFocusLock\(\{ distance: normalizedDistance \}\)/,
+      /async function captureWithTemporaryNativeFocus[\s\S]*lockNativeFocus\(distance\)[\s\S]*FOCUS_CAPTURE_SETTLE_MS[\s\S]*requestCameraCapture\(\{ source: "focus-long-press" \}\)[\s\S]*if \(!accepted\)[\s\S]*resetNativeFocus\(\)/,
     ],
   },
   {
@@ -84,9 +100,9 @@ const checks = [
     ],
   },
   {
-    name: "native bridge registers GIF capture, focus lock, and GIF boomerang methods",
+    name: "native bridge registers GIF capture, focus lock/reset, and GIF boomerang methods",
     source: nativeSource,
-    pattern: /CAPPluginMethod\(name: "captureAndSaveGifStack"[\s\S]*CAPPluginMethod\(name: "setFocusLock"[\s\S]*CAPPluginMethod\(name: "setGalleryGifBoomerang"/,
+    pattern: /CAPPluginMethod\(name: "captureAndSaveGifStack"[\s\S]*CAPPluginMethod\(name: "setFocusLock"[\s\S]*CAPPluginMethod\(name: "resetFocus"[\s\S]*CAPPluginMethod\(name: "setGalleryGifBoomerang"/,
   },
   {
     name: "native GIF capture applies current stack before GIF encoding",
@@ -116,8 +132,8 @@ const checks = [
     source: nativeSource,
     patterns: [
       /private func resetFocusToAutofocusIfNeeded\(\) -> String[\s\S]*continuousAutoFocus[\s\S]*autoFocus/,
-      /activeInput = input[\s\S]*resetFocusToAutofocusIfNeeded\(\)/,
-      /self\.gifCaptureProcessing = true[\s\S]*let focusResetMode = self\.resetFocusToAutofocusIfNeeded\(\)[\s\S]*collectGifFrames\([\s\S]*focusResetMode: focusResetMode/,
+      /activeInput = replacementInput[\s\S]*resetFocusToAutofocusIfNeeded\(\)/,
+      /guard self\.beginCameraOperation\(\.gifCapture\)[\s\S]*let focusResetMode = self\.resetFocusToAutofocusIfNeeded\(\)[\s\S]*collectGifFrames\([\s\S]*focusResetMode: focusResetMode/,
       /let focusResetMode = self\.resetFocusToAutofocusIfNeeded\(\)[\s\S]*"focusResetMode": focusResetMode/,
       /let focusResetMode = resetFocusToAutofocusIfNeeded\(\)[\s\S]*"focusResetMode": focusResetMode/,
     ],
@@ -136,7 +152,7 @@ const checks = [
   {
     name: "native focus lock supports closest and far lens positions",
     source: nativeSource,
-    pattern: /@objc func setFocusLock[\s\S]*device\.isLockingFocusWithCustomLensPositionSupported[\s\S]*let targetLensPosition: Float = normalizedDistance == "far" \? 1\.0 : 0\.0[\s\S]*device\.setFocusModeLocked\(lensPosition: targetLensPosition\)[\s\S]*let actualLensPosition = device\.lensPosition[\s\S]*"targetLensPosition": targetLensPosition[\s\S]*"actualLensPosition": actualLensPosition[\s\S]*"customLensPositionSupported": true/,
+    pattern: /@objc func setFocusLock[\s\S]*device\.isLockingFocusWithCustomLensPositionSupported[\s\S]*let targetLensPosition: Float = normalizedDistance == "far" \? 0\.0 : 1\.0[\s\S]*device\.setFocusModeLocked\(lensPosition: targetLensPosition\)[\s\S]*let actualLensPosition = device\.lensPosition[\s\S]*"targetLensPosition": targetLensPosition[\s\S]*"actualLensPosition": actualLensPosition[\s\S]*"customLensPositionSupported": true/,
   },
   {
     name: "web debug report exposes last GIF capture and focus lock evidence",
@@ -167,14 +183,14 @@ const checks = [
       /private struct NativeVideoCapture[\s\S]*let lutData: Data[\s\S]*let filter: JSObject[\s\S]*let effects: JSObject/,
       /@objc func startVideoRecording[\s\S]*NativeVideoCapture\([\s\S]*lutData: lutData[\s\S]*filter: filter[\s\S]*effects: effects/,
       /@objc func stopVideoRecording[\s\S]*self\.processVideoCapture\(request: request, frames: frames, frameAttempts: frameAttempts, focusResetMode: focusResetMode, call: call\)/,
-      /private func collectVideoRecordingFrames\(\)[\s\S]*latestNormalizedVideoFrameData\(request: request, after: videoCaptureLastFrameAt\)[\s\S]*videoCaptureFrames\.append\(frame\.data\)/,
+      /private func collectVideoRecordingFrames\(\)[\s\S]*latestNormalizedVideoFrameData\(request: request, after: videoCaptureLastFrameAt\)[\s\S]*videoCaptureFrames\.append\(NativeVideoFrame\(/,
       /private func processVideoCapture\(request: NativeVideoCapture/,
-      /processPhotoData\([\s\S]*frameData,[\s\S]*lutData: request\.lutData,[\s\S]*intensity: request\.intensity,[\s\S]*effects: request\.effects/,
+      /processPhotoData\([\s\S]*frame\.data,[\s\S]*lutData: request\.lutData,[\s\S]*intensity: request\.intensity,[\s\S]*effects: request\.effects/,
       /renderNativeStack\([\s\S]*photoData: lutOutput/,
       /"videoFiltered": true/,
-      /saveVideoFile\(outputURL/,
+      /saveVideoFile\(generatedURL/,
       /"spektraSkippedForVideo": true/,
-      /private func makeVideoFile\(frames: \[CGImage\], fps: Double\) throws -> URL/,
+      /private func makeFilteredVideoFile\([\s\S]*frames: \[NativeVideoFrame\],[\s\S]*presentationTimes: \[TimeInterval\]/,
       /private func makeNativeGalleryVideoThumbnailData\(from url: URL\)/,
     ],
   },
@@ -182,7 +198,8 @@ const checks = [
 
 const failures = checks.filter((check) => {
   const patterns = check.patterns ?? [check.pattern];
-  return patterns.some((pattern) => !pattern.test(check.source));
+  return patterns.some((pattern) => !pattern.test(check.source))
+    || Boolean(check.reject?.test(check.source));
 });
 
 if (failures.length) {

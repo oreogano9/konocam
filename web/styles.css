@@ -286,6 +286,55 @@ button:disabled {
   padding: 0.5rem 0.72rem;
 }
 
+.gallery-cloud-sync-progress {
+  align-items: center;
+  border-bottom: 1px solid var(--ui-line);
+  color: var(--ui-muted);
+  display: none;
+  font-size: 0.69rem;
+  letter-spacing: 0.04em;
+  min-height: 31px;
+  padding: 0.42rem 1.3rem;
+}
+
+.gallery-cloud-sync-progress[hidden] {
+  display: none;
+}
+
+body.android-platform .gallery-cloud-sync-progress {
+  display: flex;
+}
+
+.gallery-cloud-sync-progress::before {
+  background: currentColor;
+  border-radius: 50%;
+  content: "";
+  flex: 0 0 auto;
+  height: 6px;
+  margin-right: 0.48rem;
+  opacity: 0.55;
+  width: 6px;
+}
+
+.gallery-cloud-sync-progress[data-state="uploading"] {
+  color: var(--ui-accent);
+}
+
+.gallery-cloud-sync-progress[data-state="uploading"]::before {
+  animation: gallery-cloud-pulse 1s ease-in-out infinite;
+}
+
+.gallery-cloud-sync-progress[data-state="error"] {
+  color: #d56b55;
+}
+
+@keyframes gallery-cloud-pulse {
+  50% {
+    opacity: 0.22;
+    transform: scale(0.72);
+  }
+}
+
 .mobile-gallery__empty {
   color: var(--muted);
   font-weight: 500;
@@ -380,11 +429,12 @@ body.gallery-two-column .mobile-gallery__item img {
 }
 
 .mobile-gallery__item button {
+  aspect-ratio: var(--gallery-item-aspect, 0.6667);
   background: transparent;
   border: 0;
   color: inherit;
   display: block;
-  height: 100%;
+  height: auto;
   min-height: 0;
   padding: 0;
   position: relative;
@@ -405,6 +455,28 @@ body.gallery-two-column .mobile-gallery__item img {
 .mobile-gallery__item.is-selected img {
   border-color: var(--ui-accent);
   box-shadow: 0 0 0 2px var(--ui-accent), 0 8px 22px rgba(0, 0, 0, 0.38);
+}
+
+.mobile-gallery__item.is-preview-unavailable button {
+  align-items: center;
+  background: var(--ui-surface-soft);
+  border: 1px solid var(--ui-line);
+  border-radius: 7px;
+  display: flex;
+  justify-content: center;
+}
+
+.mobile-gallery__item.is-preview-unavailable img {
+  display: none;
+}
+
+.mobile-gallery__preview-error {
+  color: var(--ui-muted);
+  font-size: 0.68rem;
+  letter-spacing: 0.08em;
+  padding: 0.75rem;
+  text-align: center;
+  text-transform: uppercase;
 }
 
 .mobile-gallery__selection-check {
@@ -457,7 +529,8 @@ body.gallery-two-column .mobile-gallery__item img {
 }
 
 .gallery-viewer {
-  align-content: center;
+  align-content: start;
+  align-content: safe center;
   background: #050505;
   display: grid;
   gap: 0.75rem;
@@ -465,6 +538,8 @@ body.gallery-two-column .mobile-gallery__item img {
   inset: 0;
   padding: max(1rem, max(env(safe-area-inset-top), 3.25rem)) max(1.4rem, env(safe-area-inset-right)) max(1rem, env(safe-area-inset-bottom)) max(1.4rem, env(safe-area-inset-left));
   justify-items: center;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   position: fixed;
   z-index: 50;
 }
@@ -525,6 +600,7 @@ body.gallery-two-column .mobile-gallery__item img {
   width: min(100%, 720px);
 }
 
+.gallery-viewer img[hidden],
 .gallery-viewer video[hidden] {
   display: none;
 }
@@ -550,6 +626,25 @@ body.gallery-two-column .mobile-gallery__item img {
   }
 }
 
+@media (max-height: 700px), (orientation: landscape) {
+  .gallery-viewer {
+    gap: 0.5rem;
+    padding-block: max(0.65rem, env(safe-area-inset-top)) max(0.65rem, env(safe-area-inset-bottom));
+  }
+
+  .gallery-viewer__stage,
+  .gallery-viewer img,
+  .gallery-viewer video {
+    max-height: 58svh;
+  }
+
+  .gallery-delete-button {
+    right: 4px;
+    top: 4px;
+    transform: none;
+  }
+}
+
 .gallery-viewer__camera {
   color: var(--ui-muted);
   font-size: 0.92rem;
@@ -572,6 +667,10 @@ body.gallery-two-column .mobile-gallery__item img {
   padding: 0.55rem 0.65rem 0.55rem 0.85rem;
   text-transform: uppercase;
   width: min(100%, 420px);
+}
+
+.gallery-preset-control[hidden] {
+  display: none;
 }
 
 .gallery-preset-control select {
@@ -1035,6 +1134,33 @@ h1 {
   margin-top: 1rem;
 }
 
+.android-cloud-sync-settings {
+  display: none;
+}
+
+body.android-platform .android-cloud-sync-settings {
+  display: grid;
+}
+
+.android-cloud-sync-settings .select-control input {
+  background: var(--ui-field);
+  border: 1px solid var(--ui-line);
+  border-radius: 9px;
+  color: var(--ink);
+  font: inherit;
+  min-height: 40px;
+  padding: 0.55rem 0.65rem;
+  width: 100%;
+}
+
+.cloud-sync-warning,
+.cloud-sync-status {
+  color: var(--muted);
+  font-size: 0.72rem;
+  line-height: 1.45;
+  margin: 0;
+}
+
 .effects-panel__header h2,
 .effect-group__title {
   font-size: 0.78rem;
@@ -1190,6 +1316,12 @@ h1 {
 
   body.mobile-gallery-active .mobile-gallery {
     display: block;
+    height: 100svh;
+    inset: 0;
+    overflow-y: auto;
+    position: fixed;
+    width: 100vw;
+    z-index: 10;
   }
 
   body.gallery-camera-returning .mobile-gallery {
@@ -1420,6 +1552,18 @@ h1 {
   font-size: 0.86rem;
   font-weight: 600;
   text-transform: uppercase;
+}
+
+.hardware-shutter-debug-code {
+  background: color-mix(in srgb, var(--ui-accent) 10%, var(--ui-surface));
+  border: 1px solid color-mix(in srgb, var(--ui-accent) 36%, var(--ui-line));
+  border-radius: 8px;
+  color: var(--ui-text);
+  display: block;
+  font: 0.7rem/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  margin-top: 0.75rem;
+  overflow-wrap: anywhere;
+  padding: 0.65rem 0.7rem;
 }
 
 .debug-panel__actions {
@@ -2073,6 +2217,10 @@ h1 {
   }
 }
 
+body.android-platform .android-unsupported-spektra-settings {
+  display: none !important;
+}
+
 @keyframes camera-flash {
   0% {
     opacity: 0;
@@ -2098,5 +2246,70 @@ h1 {
 
   .mobile-camera-panel__actions {
     grid-template-columns: 1fr 1fr 1fr;
+  }
+}
+
+/* Jelly Star and other very narrow Android displays can be about 240 CSS px wide. */
+@media (max-width: 320px) {
+  .mobile-gallery__header {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 0.55rem;
+    padding: calc(env(safe-area-inset-top) + 0.65rem) 0.75rem 0.65rem;
+  }
+
+  .mobile-gallery__header h1 {
+    font-size: 1.05rem;
+  }
+
+  .mobile-gallery__count {
+    margin-top: 0.35rem;
+  }
+
+  .mobile-gallery__actions {
+    width: 100%;
+  }
+
+  .mobile-gallery__actions button {
+    flex: 1;
+    min-height: 34px;
+    padding-inline: 0.45rem;
+  }
+
+  .mobile-gallery__grid {
+    gap: 0.45rem;
+    padding: 0.75rem;
+  }
+
+  .mobile-gallery__empty {
+    padding-inline: 0.75rem;
+  }
+
+  .toolbelt {
+    gap: 0.85rem;
+    padding: calc(env(safe-area-inset-top) + 0.65rem) 0.75rem calc(env(safe-area-inset-bottom) + 0.75rem);
+  }
+
+  .brand-lockup {
+    padding-top: 0.35rem;
+  }
+
+  .mobile-camera-panel,
+  .advanced-settings-panel,
+  .effects-panel {
+    padding: 0.75rem;
+  }
+
+  .gallery-viewer {
+    padding-inline: max(0.65rem, env(safe-area-inset-left)) max(0.65rem, env(safe-area-inset-right));
+  }
+
+  .gallery-viewer__stage {
+    max-width: calc(100% - 1.25rem);
+  }
+
+  .gallery-preset-control {
+    gap: 0.35rem;
+    padding-inline: 0.65rem;
   }
 }

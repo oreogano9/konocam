@@ -62,6 +62,11 @@ const checks = [
     pattern: /function showGalleryViewerItem\(item, options = \{\}\)[\s\S]*URL\.revokeObjectURL\(state\.selectedGalleryObjectUrl\);[\s\S]*galleryViewerImage\.onload = null;[\s\S]*galleryViewerImage\.onerror = null;[\s\S]*galleryViewerImage\.removeAttribute\("src"\);[\s\S]*galleryViewerImage\.dataset\.loadToken = String\(loadToken\);[\s\S]*galleryViewerImage\.src = url;/,
   },
   {
+    name: "gallery preset dropdown puts favorites first without scrambling camera order",
+    source: appSource,
+    pattern: /function getGalleryPresetFilters\(\)[\s\S]*const filters = state\.filters\.filter[\s\S]*filters\.filter\(\(filter\) => state\.favoriteCameraFilenames\.has\(filter\.filename\)\)[\s\S]*filters\.filter\(\(filter\) => !state\.favoriteCameraFilenames\.has\(filter\.filename\)\)/,
+  },
+  {
     name: "gallery viewer uses an opaque black background instead of a see-through overlay",
     source: stylesSource,
     pattern: /\.gallery-viewer \{[\s\S]*background: #050505;[\s\S]*position: fixed;/,
@@ -89,7 +94,22 @@ const checks = [
   {
     name: "gallery card buttons fill adaptive masonry cells",
     source: stylesSource,
-    pattern: /\.mobile-gallery__item button \{[\s\S]*height: 100%;[\s\S]*width: 100%;/,
+    pattern: /\.mobile-gallery__item button \{[\s\S]*aspect-ratio: var\(--gallery-item-aspect, 0\.6667\);[\s\S]*height: auto;[\s\S]*width: 100%;/,
+  },
+  {
+    name: "hidden gallery controls cannot consume viewer layout space",
+    source: stylesSource,
+    pattern: /\.gallery-preset-control\[hidden\] \{\s*display: none;\s*\}/,
+  },
+  {
+    name: "hidden viewer media cannot stack behind the selected media",
+    source: stylesSource,
+    pattern: /\.gallery-viewer img\[hidden\],\s*\.gallery-viewer video\[hidden\] \{\s*display: none;\s*\}/,
+  },
+  {
+    name: "short-screen viewer keeps close control within the image stage",
+    source: stylesSource,
+    pattern: /@media \(max-height: 700px\), \(orientation: landscape\) \{[\s\S]*\.gallery-delete-button \{[\s\S]*right: 4px;[\s\S]*top: 4px;[\s\S]*transform: none;/,
   },
   {
     name: "virtual gallery spacers span all grid columns and enough rows",
@@ -107,13 +127,19 @@ const checks = [
     pattern: /function applyGalleryCardAspectRatio\(card, item\)[\s\S]*--gallery-item-row-span[\s\S]*function getGalleryItemRowSpan\(item, aspect = getGalleryItemAspectRatio\(item\)\)[\s\S]*GALLERY_GRID_ROW_HEIGHT/,
   },
   {
+    name: "gallery card row span respects narrow high-density phone viewports",
+    source: appSource,
+    pattern: /function getGalleryItemRowSpan\(item, aspect = getGalleryItemAspectRatio\(item\)\)[\s\S]*const measuredWidth = galleryGrid\.clientWidth[\s\S]*const viewportWidth = Math\.max\(1, measuredWidth\)[\s\S]*const itemWidth = Math\.max\(1,[\s\S]*return Math\.max\(1, Math\.ceil/,
+    rejectPattern: /function getGalleryItemRowSpan\(item, aspect = getGalleryItemAspectRatio\(item\)\)[\s\S]{0,900}Math\.max\(320,/,
+  },
+  {
     name: "virtual gallery row math reads CSS grid row gap",
     source: appSource,
     pattern: /function getGalleryGridGapPx\(\)[\s\S]*Number\.parseFloat\(styles\.rowGap \|\| styles\.gap \|\| "0"\)/,
   },
 ];
 
-const failures = checks.filter((check) => !check.pattern.test(check.source));
+const failures = checks.filter((check) => !check.pattern.test(check.source) || check.rejectPattern?.test(check.source));
 
 if (failures.length) {
   console.error("Gallery viewer/GIF/layout invariant check failed:");
