@@ -56,7 +56,7 @@ final class KonoGpuProcessor {
         uniform float uShadow;
         uniform float uSharpen;
         uniform float uSoftness;
-
+        """ + KonoFilmResponse.GLSL + """
         vec2 cubeUv(float slice, vec3 color) {
             float tileX = mod(slice, 8.0);
             float tileY = floor(slice / 8.0);
@@ -117,7 +117,7 @@ final class KonoGpuProcessor {
             float edge = smoothstep(0.38, 1.12, length(centered));
             color = mix(color, soft, softness * (0.08 + edge * 0.28));
 
-            gl_FragColor = vec4(clamp(color, 0.0, 1.0), 1.0);
+            gl_FragColor = vec4(filmResponse(color, vTexCoord / uPixel), 1.0);
         }
         """;
 
@@ -211,6 +211,8 @@ final class KonoGpuProcessor {
         byte[] cameraLut,
         double intensity,
         JSObject effects,
+        KonoFilmResponse film,
+        int grainSeed,
         List<OverlayLayer> overlays
     ) throws Exception {
         int width = source.getWidth();
@@ -255,6 +257,11 @@ final class KonoGpuProcessor {
             uniform1f(program, "uShadow", effectValue(effects, "shadow"));
             uniform1f(program, "uSharpen", effectValue(effects, "sharpen"));
             uniform1f(program, "uSoftness", effectValue(effects, "disposableSoftness"));
+            GLES20.glUniform3f(GLES20.glGetUniformLocation(program, "uFilmTint"), film.red, film.green, film.blue);
+            uniform1f(program, "uFilmSize", film.grainSize);
+            uniform1f(program, "uFilmKnee", film.knee);
+            uniform1f(program, "uFilmGrain", effectValue(effects, "nomoGrain") / 10f);
+            uniform1f(program, "uFilmSeed", grainSeed);
 
             GLES20.glViewport(0, 0, width, height);
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);

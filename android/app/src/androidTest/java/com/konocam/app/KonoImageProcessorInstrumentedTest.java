@@ -42,8 +42,8 @@ public class KonoImageProcessorInstrumentedTest {
             new JSObject(), new JSObject(), new JSObject()
         );
 
-        assertEquals("opengles2-fused", first.backend);
-        assertEquals("opengles2-fused", second.backend);
+        assertEquals("opengles2-film-beta-v1", first.backend);
+        assertEquals("opengles2-film-beta-v1", second.backend);
         assertEquals(1, processor.gpuInitializationCountForTests());
         assertEquals(1, processor.gpuLutUploadCountForTests());
         processor.release();
@@ -153,7 +153,7 @@ public class KonoImageProcessorInstrumentedTest {
             input, identityLut(), 1, 80, 120, 1, false,
             effects, filter, new JSObject()
         );
-        assertEquals("opengles2-fused", result.backend);
+        assertEquals("opengles2-film-beta-v1", result.backend);
         Bitmap output = BitmapFactory.decodeByteArray(result.data, 0, result.data.length);
         assertNotNull(output);
         int center = output.getPixel(output.getWidth() / 2, output.getHeight() / 2);

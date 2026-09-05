@@ -205,16 +205,18 @@ final class KonoImageProcessor {
         long overlayPreparationMs = now() - overlayStart;
 
         long lutStart = now();
-        String backend = "opengles2-fused";
+        String backend = "opengles2-film-beta-v1";
+        KonoFilmResponse film = KonoFilmResponse.forCamera(filter == null ? "" : filter.optString("name", ""));
+        int grainSeed = Math.floorMod(selection(overlaySelections, "grain"), 1024);
         long overlayMs;
         try {
-            Bitmap gpuOutput = gpuProcessor.process(working, lut, intensity, effects, prepared.layers);
+            Bitmap gpuOutput = gpuProcessor.process(working, lut, intensity, effects, film, grainSeed, prepared.layers);
             if (gpuOutput != working) working.recycle();
             working = gpuOutput;
             overlayMs = overlayPreparationMs + gpuProcessor.lastOverlayMs();
         } catch (Exception gpuError) {
-            backend = "cpu-fallback:" + gpuError.getClass().getSimpleName();
-            applyLutAndManualEffects(working, lut, clamp01(intensity), effects);
+            backend = "cpu-film-beta-v1:" + gpuError.getClass().getSimpleName();
+            applyLutAndManualEffects(working, lut, clamp01(intensity), effects, film, grainSeed);
             long cpuOverlayStart = now();
             applyPreparedOverlays(working, prepared.layers);
             overlayMs = overlayPreparationMs + now() - cpuOverlayStart;
@@ -284,7 +286,7 @@ final class KonoImageProcessor {
         return target;
     }
 
-    private static void applyLutAndManualEffects(Bitmap bitmap, byte[] lut, double intensity, JSObject effects) {
+    private static void applyLutAndManualEffects(Bitmap bitmap, byte[] lut, double intensity, JSObject effects, KonoFilmResponse film, int grainSeed) {
         int width = bitmap.getWidth();
         int height = bitmap.getHeight();
         int rowsPerChunk = Math.max(1, Math.min(128, (2 * 1024 * 1024) / Math.max(4, width * 4)));
@@ -300,6 +302,7 @@ final class KonoImageProcessor {
         double shadow = effectValue(effects, "shadow");
         double exposureScale = Math.pow(2.0, exposure);
         float[] mapped = new float[3];
+        float grain = (float)effectValue(effects, "nomoGrain") / 10f;
 
         for (int top = 0; top < height; top += rowsPerChunk) {
             int rowCount = Math.min(rowsPerChunk, height - top);
@@ -345,7 +348,9 @@ final class KonoImageProcessor {
                     g = g * fadeScale + bias;
                     b = b * fadeScale + bias;
                 }
-                pixels[i] = Color.rgb(toByte(r), toByte(g), toByte(b));
+                mapped[0]=r; mapped[1]=g; mapped[2]=b;
+                film.apply(mapped, (float)exposure, grain, grainSeed, i % width, top+i/width, width, height);
+                pixels[i] = Color.rgb(toByte(mapped[0]), toByte(mapped[1]), toByte(mapped[2]));
             }
             bitmap.setPixels(pixels, 0, width, 0, top, width, rowCount);
         }
@@ -384,7 +389,7 @@ final class KonoImageProcessor {
         Bitmap working = source;
         List<KonoGpuProcessor.OverlayLayer> layers = new ArrayList<>();
         JSObject assets = filter == null ? null : filter.getJSObject("overlayAssets");
-        addSelectedLayer(layers, working, paths(assets, "grain", "nomo/overlays/grains_iso_400_jpg_50.jpg"), selection(selections, "grain"), effectValue(effects, "nomoGrain") / 10.0, "overlay", false);
+        // Film beta generates grain in the color pass, before dust and frame artwork.
         addSelectedLayer(layers, working, paths(assets, "dust", "nomo/overlays/dust01.jpg", "nomo/overlays/dust02.jpg", "nomo/overlays/dust03.jpg"), selection(selections, "dust"), effectValue(effects, "dust") / 10.0, "screen", true);
         addSelectedLayer(layers, working, paths(assets, "leak", "nomo/overlays/leak_020_g05_jpg_50_left.jpg", "nomo/overlays/leak_035_g69_jpg_50_left.jpg", "nomo/overlays/leak_040_g55_jpg_50_right.jpg", "nomo/overlays/leak_060_g09_jpg_50_bottom.jpg"), selection(selections, "lightLeak"), effectValue(effects, "lightLeak") / 10.0, "screen", false);
         addSelectedLayer(layers, working, paths(assets, "vignette", "nomo/overlays/vignette_020_camera_jpg_70.jpg"), selection(selections, "vignette"), effectValue(effects, "vignette") / 10.0, "multiply", true);

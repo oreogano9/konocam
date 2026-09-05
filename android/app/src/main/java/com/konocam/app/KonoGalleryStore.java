@@ -39,7 +39,7 @@ final class KonoGalleryStore {
         void onItemWritten(JSObject item);
     }
 
-    static final String ALBUM_NAME = "KONO CAM";
+    static final String ALBUM_NAME = "KONO CAM Beta";
     private static final int THUMBNAIL_MAX_SIDE = 640;
 
     private final Context context;

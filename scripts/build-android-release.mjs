@@ -10,7 +10,7 @@ const propertiesPath = path.join(androidDir, "keystore.properties");
 const keystoreDir = path.join(androidDir, "keystore");
 const keystorePath = path.join(keystoreDir, "kono-cam-release.jks");
 const outputDir = path.join(rootDir, "dist", "android");
-const outputPath = path.join(outputDir, "KONO-CAM.apk");
+const outputPath = path.join(outputDir, "KONO-CAM-Beta.apk");
 
 function run(command, args, options = {}) {
   const result = spawnSync(command, args, {

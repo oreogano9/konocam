@@ -63,7 +63,7 @@ final class KonoCloudSyncManager {
     private static final String GALLERY_DIR = "NativeGallery";
     private static final String DEFAULT_BUCKET = "konrad-photo-portfolio-082237395700-eu-west-3-an";
     private static final String DEFAULT_REGION = "eu-west-3";
-    private static final String DEFAULT_PREFIX = "albums/KONO CAM/";
+    private static final String DEFAULT_PREFIX = "albums/KONO CAM Beta/";
 
     private final Context context;
     private final SharedPreferences preferences;

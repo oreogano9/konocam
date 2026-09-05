@@ -1,6 +1,6 @@
 {
-  "appId": "com.konocam.app",
-  "appName": "KONO CAM",
+  "appId": "com.konocam.app.beta",
+  "appName": "KONO CAM Beta",
   "webDir": "web",
   "packageClassList": [
     "App.KonoNativeBridgePlugin"
