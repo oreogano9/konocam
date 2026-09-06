@@ -1,12 +1,13 @@
-# Android Film Beta 1
+# Android Film Beta 2
 
 Branch: `beta/android-film`. Baseline snapshot: `117eb0e`.
 
-This is an isolated Android experiment. Install `dist/android/KONO-CAM-Beta.apk`.
-Application ID: `com.konocam.app.beta`; version: `1.0.3-film-beta.1`.
-It installs beside KONO CAM with separate private gallery/settings and saves photos
-to the `KONO CAM Beta` album. Cloud credentials are not copied; the default cloud
-prefix is `albums/KONO CAM Beta/`. If using Tasker, target the beta app separately.
+Install `dist/android/KONO-CAM-Beta.apk` as an update to the normal KONO CAM app.
+Application ID: `com.konocam.app`; version: `1.0.4-film-beta.2`, version code 5.
+It uses the existing release signing key and preserves private gallery/settings,
+cloud configuration and Tasker targeting. Photos continue to the `KONO CAM` album.
+Do not uninstall the normal app first. An already installed standalone beta 1 has
+a different app ID and remains separate; its private data is not migrated.
 
 ## Rendering
 
@@ -31,7 +32,7 @@ Capture resolution, JPEG quality, shutter timing and background lifecycle are un
 The camera live feed is not a processed proof; inspect the saved photograph.
 
 The current Mac app does not reproduce these experimental profiles when re-editing
-originals. Use the beta's separate cloud prefix when testing sync.
+originals. Existing cloud settings remain active when updating from the normal app.
 
 ## Verification
 

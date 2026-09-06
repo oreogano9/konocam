@@ -2205,7 +2205,7 @@ async function setupNativeCloudSyncSettings() {
     cloudSyncEnabledToggle.checked = Boolean(status?.enabled);
     cloudSyncBucketInput.value = status?.bucket ?? "konrad-photo-portfolio-082237395700-eu-west-3-an";
     cloudSyncRegionInput.value = status?.region ?? "eu-west-3";
-    cloudSyncPrefixInput.value = status?.prefix ?? "albums/KONO CAM Beta/";
+    cloudSyncPrefixInput.value = status?.prefix ?? "albums/KONO CAM/";
     cloudSyncAccessKeyInput.value = status?.accessKey ?? "";
     cloudSyncSessionTokenInput.value = "";
     cloudSyncSessionTokenInput.placeholder = status?.hasSessionToken ? "Stored securely; leave blank to keep" : "Optional";
@@ -2231,7 +2231,7 @@ async function saveNativeCloudSyncSettings() {
       enabled: cloudSyncEnabledToggle.checked,
       bucket: cloudSyncBucketInput.value.trim(),
       region: cloudSyncRegionInput.value.trim() || "eu-west-3",
-      prefix: cloudSyncPrefixInput.value.trim() || "albums/KONO CAM Beta/",
+      prefix: cloudSyncPrefixInput.value.trim() || "albums/KONO CAM/",
       accessKey: cloudSyncAccessKeyInput.value.trim(),
       secretKey: cloudSyncSecretKeyInput.value,
       sessionToken: cloudSyncSessionTokenInput.value.trim(),
