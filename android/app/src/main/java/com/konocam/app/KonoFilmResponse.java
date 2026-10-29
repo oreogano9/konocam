@@ -2,18 +2,44 @@ package com.konocam.app;
 
 /** Film beta v1: deliberately restrained creative profiles, not measured stock emulation. */
 final class KonoFilmResponse {
-    final float red, green, blue, grainSize, knee;
+    final float red, green, blue, grainSize, grainStrength, knee;
+    final boolean lith;
+    final boolean singleUseLab;
+    final boolean originalRainbow;
+
+    private KonoFilmResponse(boolean originalRainbow) {
+        red = green = blue = 0;
+        grainSize = 1; grainStrength = 0; knee = 1;
+        lith = singleUseLab = false;
+        this.originalRainbow = originalRainbow;
+    }
 
     private KonoFilmResponse(float red, float green, float blue, float grainSize, float knee) {
+        this(red, green, blue, grainSize, 1f, knee, false, false);
+    }
+
+    private KonoFilmResponse(float red, float green, float blue, float grainSize, float knee, boolean lith) {
+        this(red, green, blue, grainSize, 1f, knee, lith, false);
+    }
+
+    private KonoFilmResponse(float red, float green, float blue, float grainSize, float grainStrength, float knee, boolean lith, boolean singleUseLab) {
         this.red = red; this.green = green; this.blue = blue;
-        this.grainSize = grainSize; this.knee = knee;
+        this.grainSize = grainSize; this.grainStrength = grainStrength; this.knee = knee;
+        this.lith = lith;
+        this.singleUseLab = singleUseLab;
+        this.originalRainbow = false;
     }
 
     static KonoFilmResponse forCamera(String name) {
         return switch (name) {
+            case "Rainbow" -> new KonoFilmResponse(true);
+            case "SPK - PRO 400H" -> new KonoFilmResponse(0, 0, 0, 2.50f, 3.40f, .86f, false, true);
+            case "Lith Print" -> new KonoFilmResponse(0, 0, 0, 1.35f, .84f, true);
+            case "Ektar 100" -> new KonoFilmResponse(0, 0, 0, .65f, .88f);
             case "135 GR", "120 SG", "BOOTH", "135 M3", "ROMA", "Pen", "135 A", "620 B" ->
                 new KonoFilmResponse(0, 0, 0, 1.25f, .80f);
-            case "TOY K", "TOY F", "TOY X", "McDonald’s", "EATS", "135 B" ->
+            case "FUNSAVER Daylight" -> new KonoFilmResponse(.003f, .001f, -.003f, 1.1f, .84f);
+            case "FUNSAVER Classic", "FUNSAVER Flash", "TOY K", "TOY F", "TOY X", "McDonald’s", "EATS", "135 B" ->
                 new KonoFilmResponse(.009f, .001f, -.012f, 1.35f, .80f);
             case "135 Ti", "135 SP", "135 M", "WETZLAR", "135 M6", "minilux" ->
                 new KonoFilmResponse(-.007f, .004f, -.003f, .85f, .84f);
@@ -28,12 +54,15 @@ final class KonoFilmResponse {
         uniform float uFilmKnee;
         uniform float uFilmGrain;
         uniform float uFilmSeed;
+        uniform float uFilmLab;
+        uniform float uOriginalRainbow;
         float filmHash(vec2 p) {
             vec3 q = fract(vec3(p.x, p.y, p.x) * 0.1031);
             q += dot(q, q.yzx + 33.33);
             return fract((q.x + q.y) * q.z) - 0.5;
         }
         vec3 filmResponse(vec3 color, vec2 pixel) {
+            if (uOriginalRainbow > 0.5) return clamp(color, 0.0, 1.0);
             color = max(color, vec3(0.0));
             float y = dot(color, vec3(0.2126, 0.7152, 0.0722));
             float under = clamp(-uExposure / 2.0, 0.0, 1.0);
@@ -67,6 +96,7 @@ final class KonoFilmResponse {
         """;
 
     void apply(float[] c, float exposure, float grain, int seed, int x, int y, int width, int height) {
+        if (originalRainbow) return;
         for (int i=0;i<3;i++) c[i]=Math.max(0,c[i]);
         float luma=c[0]*.2126f+c[1]*.7152f+c[2]*.0722f;
         float under=clamp(-exposure/2), over=clamp(exposure/2);

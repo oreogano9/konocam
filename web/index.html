@@ -6,6 +6,11 @@
     <title>KONO CAM</title>
     <link rel="icon" href="data:," />
     <link rel="stylesheet" href="./styles.css" />
+    <link rel="stylesheet" href="./adaptiveShell.css" />
+    <link rel="stylesheet" href="./overlayBrowser.css" />
+    <link rel="stylesheet" href="./cameraBrowser.css" />
+    <link rel="stylesheet" href="./quickCameraSettings.css" />
+    <link rel="stylesheet" href="./videoMode.css" />
   </head>
   <body class="app-loading camera-boot camera-mode-active">
     <div class="app-startup-splash" id="appStartupSplash" aria-hidden="true">
@@ -20,15 +25,17 @@
           <video id="cameraPreview" autoplay playsinline muted></video>
           <div class="camera-device-frame">
             <div class="camera-preview-slot" id="cameraPreviewSlot">
-              <button class="camera-preview-hit" id="cameraPreviewGalleryButton" type="button" aria-label="Open gallery"></button>
+              <img id="doubleExposureGuide" class="double-exposure-guide" alt="" aria-hidden="true" hidden />
+              <button class="camera-preview-hit" id="cameraPreviewGalleryButton" type="button" aria-label="Expand live viewfinder" aria-pressed="false"></button>
               <div class="camera-flash-tint" id="cameraFlashTint" aria-hidden="true"></div>
               <div class="camera-flash" id="cameraFlash" aria-hidden="true"></div>
+              <div id="visualLevelGuide" class="visual-level-guide" aria-hidden="true" hidden><i></i><i class="visual-level-guide__center"></i><i></i></div>
             </div>
-            <img id="cameraDeviceOverlay" src="./assets/camera-overlays/fujifilm-quicksnap-rotated-overlay.png" alt="" aria-hidden="true" />
             <div class="camera-focal-label" id="cameraFocalLabel" aria-hidden="true">28mm</div>
             <button class="camera-body-shutter" id="cameraCaptureButton" type="button" aria-label="Take photo"></button>
             <button class="camera-flash-toggle" id="cameraFlashToggleButton" type="button" aria-pressed="false" aria-label="Toggle flash"></button>
             <button class="camera-facing-toggle" id="cameraFacingToggleButton" type="button" aria-label="Switch camera">↺</button>
+            <button id="cameraDoubleExposureButton" class="camera-double-exposure" type="button" aria-label="Double exposure off" aria-pressed="false"></button>
             <button class="camera-crop-toggle" id="cameraCropToggleButton" type="button" aria-label="Toggle camera crop">28</button>
           </div>
           <div class="camera-shell__top">
@@ -41,22 +48,6 @@
             </label>
             <p id="cameraPresetLabel">Live filtered preview.</p>
           </div>
-          <aside class="camera-list-drawer" id="cameraListDrawer" aria-label="Camera list" aria-hidden="true">
-            <div class="camera-list-drawer__header">
-              <span>Cameras</span>
-              <small>Swipe left to close</small>
-            </div>
-            <div class="camera-list" id="cameraList"></div>
-          </aside>
-          <aside class="favorite-camera-drawer" id="favoriteCameraDrawer" aria-label="Favorite cameras" aria-hidden="true">
-            <div class="favorite-camera-drawer__rotator">
-              <div class="favorite-camera-drawer__header">
-                <span>Favorites</span>
-                <small>Swipe right to close</small>
-              </div>
-              <div class="favorite-camera-grid" id="favoriteCameraGrid"></div>
-            </div>
-          </aside>
         </div>
         <canvas id="processedCanvas"></canvas>
         <div class="selfie-screen-flash" id="selfieScreenFlash" aria-hidden="true"></div>
@@ -64,17 +55,17 @@
 
       <section class="mobile-gallery" id="mobileGallery" aria-label="Local photo gallery">
         <div class="mobile-gallery__header">
-          <div>
+          <div class="mobile-gallery__title">
             <p class="eyebrow">KONO CAM</p>
             <h1>Gallery</h1>
-            <p class="mobile-gallery__count" id="galleryCount">0 photos</p>
+            <p class="mobile-gallery__count" id="galleryCount" hidden></p>
+            <output class="gallery-cloud-sync-progress" id="galleryCloudSyncProgress" hidden></output>
           </div>
           <div class="mobile-gallery__actions">
-            <button id="galleryCameraButton" type="button">Camera</button>
-            <button id="gallerySettingsButton" type="button">Settings</button>
+            <button id="galleryCameraButton" type="button" aria-label="Camera" title="Camera"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 7h4l2-3h6l2 3h4v13H3z"/><circle cx="12" cy="13" r="4"/></svg></button>
+            <button id="gallerySettingsButton" type="button" aria-label="Settings" title="Settings"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="m9.5 3-.5 2.3-1.8 1-2.3-.7-2.5 4.3 1.8 1.6v2l-1.8 1.6 2.5 4.3 2.3-.7 1.8 1 .5 2.3h5l.5-2.3 1.8-1 2.3.7 2.5-4.3-1.8-1.6v-2l1.8-1.6-2.5-4.3-2.3.7-1.8-1-.5-2.3z"/><circle cx="12" cy="12" r="3.3"/></svg></button>
           </div>
         </div>
-        <output class="gallery-cloud-sync-progress" id="galleryCloudSyncProgress" hidden></output>
         <div class="gallery-selection-bar" id="gallerySelectionBar" hidden>
           <p id="gallerySelectionCount">0 images selected</p>
           <div>
@@ -92,6 +83,7 @@
           <img id="galleryViewerImage" alt="Selected local shot" />
           <video id="galleryViewerVideo" controls playsinline preload="metadata" hidden></video>
         </div>
+        <section class="gallery-viewer__dock" aria-label="Photo controls">
         <p class="gallery-viewer__camera" id="galleryViewerCamera"></p>
         <label class="gallery-preset-control" for="galleryPresetSelect">
           <span>Preset</span>
@@ -102,9 +94,11 @@
           <input id="galleryGifBoomerangToggle" type="checkbox" />
         </label>
         <div class="gallery-viewer__actions">
+          <button id="galleryPreviewStylesButton" type="button">Preview styles</button>
           <button id="gallerySaveButton" type="button">Save</button>
           <button id="galleryCloseButton" type="button">Delete</button>
         </div>
+        </section>
       </div>
 
       <aside class="toolbelt" aria-label="Editing controls">
@@ -117,8 +111,24 @@
 
         <section class="mobile-camera-panel" aria-label="Mobile camera capture">
           <label class="settings-toggle">
+            <input id="monochromePreviewToggle" type="checkbox" />
+            <span>Black-and-white viewfinder</span>
+          </label>
+          <label class="select-control">
+            Exposure priority
+            <select id="exposurePrioritySelect">
+              <option value="shadow">Shadow priority</option>
+              <option value="normal">Normal EV</option>
+              <option value="highlight">Highlight priority</option>
+            </select>
+          </label>
+          <label class="settings-toggle">
+            <input id="galleryRotationToggle" type="checkbox" />
+            <span>Rotate gallery with phone</span>
+          </label>
+          <label class="settings-toggle">
             <input id="galleryTwoColumnToggle" type="checkbox" />
-            <span>Compact gallery grid</span>
+            <span>Single-column gallery (portrait)</span>
           </label>
           <label class="select-control android-unsupported-moving-settings">
             Gallery images
@@ -132,6 +142,17 @@
           <p class="settings-warning" id="galleryDisplayLimitWarning" hidden>
             Infinite gallery is experimental and can cause slowdowns on large libraries.
           </p>
+          <div class="settings-subpanel gallery-import-settings">
+            <div class="settings-subpanel__copy">
+              <strong>Import photos</strong>
+              <span>Photos and camera RAW files use the current camera preset. RAW becomes a lossless editing source; keep your original RAW file separately.</span>
+            </div>
+            <button class="copy-settings-button" id="galleryImportButton" type="button">Choose photos</button>
+            <button class="copy-settings-button" id="sdCardPhotosButton" type="button">Browse SD / USB card</button>
+            <p>Open a card folder to browse RAW/JPEG photos without importing them. Originals stay on the card; only Save adds a developed photo to KONO.</p>
+            <input id="galleryImportInput" type="file" accept="image/*,application/octet-stream,.dng,.cr2,.cr3,.nef,.nrw,.arw,.sr2,.srf,.raf,.orf,.rw2,.pef,.srw,.x3f,.raw,.rwl,.iiq,.mos,.3fr,.erf,.kdc,.mrw" multiple hidden />
+            <output class="cloud-sync-status" id="galleryImportStatus" hidden></output>
+          </div>
           <label class="select-control">
             Theme
             <select id="themeSelect">
@@ -159,13 +180,42 @@
             <span>Save half-size images</span>
           </label>
           <label class="settings-toggle">
-            <input id="minimalModeToggle" type="checkbox" />
-            <span>Minimal Mode overlay</span>
+            <input id="highestQualityToggle" type="checkbox" />
+            <span>Highest capture quality</span>
+          </label>
+          <label class="settings-toggle">
+            <input id="highQualityZoomToggle" type="checkbox" />
+            <span>Higher quality at 50/70 mm</span>
+          </label>
+          <label class="settings-toggle">
+            <input id="focusSoftnessToggle" type="checkbox" />
+            <span>Focus softness (zoom-dependent)</span>
+          </label>
+          <label class="settings-toggle">
+            <input id="videoGrainToggle" type="checkbox" />
+            <span>Animated video grain</span>
           </label>
           <label class="settings-toggle">
             <input id="levelGuideToggle" type="checkbox" />
             <span>Haptic level guide</span>
           </label>
+          <label class="settings-toggle">
+            <input id="visualLevelToggle" type="checkbox" />
+            <span>Visual level guide (full screen)</span>
+          </label>
+          <label class="settings-toggle" id="visualLevelClickSetting" hidden>
+            <input id="visualLevelClickToggle" type="checkbox" />
+            <span>Click when level turns red</span>
+          </label>
+          <label class="settings-toggle">
+            <input id="zoomHapticsToggle" type="checkbox" />
+            <span>Zoom haptics (1 / 2 / 3 / 4 pulses)</span>
+          </label>
+          <label class="settings-toggle">
+            <input id="singleUseLabToggle" type="checkbox" />
+            <span>Single Use Lab · Pro 400H processing</span>
+          </label>
+          <p class="settings-warning">When enabled, still photos use the alternative Single Use Lab developer instead of the selected camera's normal processing.</p>
           <label class="select-control">
             Long press shutter
             <select id="shutterLongPressActionSelect">
@@ -216,24 +266,29 @@
             <div id="effectsRoot"></div>
           </section>
 
-          <section class="effects-panel android-unsupported-spektra-settings" aria-label="Spektra Grain">
-            <div class="effects-panel__header">
-              <h2>Spektra Grain</h2>
-            </div>
-            <div id="importedEffectsRoot"></div>
-          </section>
-
           <button class="copy-settings-button" id="copySettingsButton" type="button">Copy settings</button>
 
+          <section class="effects-panel" id="githubUpdateSettings" aria-label="App updates">
+            <div class="effects-panel__header"><h2>App updates</h2><p>Public GitHub downloads, independent of photo sync. No account or code required.</p></div>
+            <label class="settings-toggle"><input type="checkbox" /><span>Enable beta updates</span></label>
+            <p class="cloud-sync-warning">Off: stable releases only. On: receive experimental beta builds. Switching back does not downgrade an installed beta.</p>
+            <button class="copy-settings-button" data-action="check" type="button">Check for update</button>
+            <output class="cloud-sync-status"></output>
+          </section>
           <section class="effects-panel android-cloud-sync-settings" aria-label="KONO Cloud Sync">
             <div class="effects-panel__header">
               <h2>KONO Cloud Sync</h2>
-              <p>Uploads originals, developed photos, thumbnails, and editable recipes only while Gallery is open or the app is in the background.</p>
+              <p>Syncs while Gallery is open, and optionally while shooting. Transfers stop when the app is backgrounded. Updates download before the install prompt appears.</p>
             </div>
             <label class="settings-toggle">
               <input id="cloudSyncEnabledToggle" type="checkbox" />
               <span>Enable cloud sync</span>
             </label>
+            <label class="settings-toggle">
+              <input id="cloudSyncCameraToggle" type="checkbox" checked />
+              <span>Sync while using camera</span>
+            </label>
+            <p class="cloud-sync-warning">Use Save cloud settings to keep this preference. Turning it off limits transfers to Gallery.</p>
             <label class="select-control">S3 bucket<input id="cloudSyncBucketInput" type="text" value="konrad-photo-portfolio-082237395700-eu-west-3-an" autocomplete="off" /></label>
             <label class="select-control">AWS region<input id="cloudSyncRegionInput" type="text" value="eu-west-3" autocomplete="off" /></label>
             <label class="select-control">Object prefix<input id="cloudSyncPrefixInput" type="text" value="albums/KONO CAM/" autocomplete="off" /></label>
@@ -264,6 +319,7 @@
           <input id="intensitySlider" type="range" min="0" max="200" value="100" />
           <span id="intensityValue">100%</span>
           <button id="startCameraButton" type="button" disabled>Open camera</button>
+          <label class="settings-toggle"><input id="doubleExposureGuideToggle" type="checkbox" checked /> Show first exposure in viewfinder</label>
           <button id="capturePhotoButton" type="button" disabled>Take photo</button>
           <button id="stopCameraButton" type="button" disabled>Close camera</button>
           <input id="focalLabelToggle" type="checkbox" />

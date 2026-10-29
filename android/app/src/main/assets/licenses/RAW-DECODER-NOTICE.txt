@@ -1,0 +1,12 @@
+KONO CAM RAW import uses AndroidLibRaw 2.0.7 and LibRaw 0.21.2.
+
+AndroidLibRaw source: https://github.com/dburckh/AndroidLibRaw
+License: GNU Lesser General Public License, version 2.1.
+
+LibRaw source: https://github.com/LibRaw/LibRaw/tree/0.21.2
+LibRaw is distributed under LGPL-2.1 or CDDL-1.0. This app uses the LGPL option.
+See the upstream COPYRIGHT file for additional contributors and component notices.
+
+The libraries are distributed as dynamically linked native libraries. Source,
+build instructions, and upstream copyright notices are available at the links
+above. No upstream library source changes are made by KONO CAM.

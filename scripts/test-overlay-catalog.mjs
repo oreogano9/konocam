@@ -1,0 +1,37 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {buildOverlayCatalog, photoRegion, withOverlayChoice} from '../web/overlayCatalog.js';
+const cameras = JSON.parse(readFileSync(new URL('../web/nomo-cameras/cameras.json',import.meta.url)));
+const catalog = buildOverlayCatalog(cameras);
+assert.equal(new Set(catalog.map(entry=>entry.id)).size,catalog.length);
+assert(!catalog.some(entry=>entry.name==='settings-display-dust'));
+const mcd = catalog.find(entry=>entry.sourceCamera==='camera-49' && entry.role==='frame');
+assert.deepEqual(mcd.region,{width:4032,height:3024,x:235,y:175,photoWidth:3567,photoHeight:2674});
+assert.equal(mcd.application,'photo-opening');
+assert.equal(mcd.alpha,1);
+assert(!cameras.some(camera=>camera.id===47),'Lonesome removed from selectable cameras');
+assert(!catalog.some(entry=>entry.sourceCamera==='camera-47'),'Lonesome removed from overlay picker');
+assert.equal(catalog.find(entry=>entry.sourceCamera==='camera-22' && entry.role==='frame').universalReady,false);
+for (const invalid of ['NaN|1|1|20|1|1','20|11|10|20|1|1','20|-1|1|20|1|1','20|1|1|20|1']) assert.equal(photoRegion(invalid),null);
+const water = buildOverlayCatalog([{filename:'test',name:'test',overlayAssets:{water:['water.png']},filters:[{type:'Water',value:5,params:{name:'water',mode:'screen'}}]}])[0];
+assert.equal(water.alpha,.5,'Water opacity remains tenths even in screen mode');
+assert.equal(catalog.find(entry=>entry.role==='grain').mode,'overlay');
+assert.equal(catalog.find(entry=>entry.role==='dust').mode,'screen');
+assert.equal(catalog.find(entry=>entry.role==='leak').mode,'screen');
+assert.equal(catalog.find(entry=>entry.role==='vignette').mode,'multiply');
+const source = cameras.find(camera=>camera.id===42);
+assert.equal(withOverlayChoice(source,undefined),source);
+const untouched = JSON.stringify(source);
+const none = withOverlayChoice(source,null);
+assert(!none.filters.some(effect=>['frame','blend','water','mixture'].includes(effect.type.toLowerCase())));
+assert(none.overlayAssets.vignette.length);
+const selected = withOverlayChoice(source,mcd);
+assert.deepEqual(selected.overlayAssets.frame,[mcd.path]);
+assert.equal(selected.filters.at(-1).params.region,'4032|235|230|3024|175|175');
+assert.equal(JSON.stringify(source),untouched,'Choosing artwork must not mutate camera defaults');
+assert.throws(()=>withOverlayChoice(source,catalog.find(entry=>entry.sourceCamera==='camera-22' && entry.role==='frame')));
+for (const entry of catalog.filter(entry=>entry.universalReady)) {
+  const recipe=withOverlayChoice(source,entry);
+  assert(recipe.filters.at(-1).params.name===entry.name,entry.id);
+}
+console.log(`Overlay catalog contracts passed (${catalog.length} variants).`);

@@ -1,0 +1,18 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+const processor = readFileSync('android/app/src/main/java/com/konocam/app/KonoImageProcessor.java','utf8');
+const start = processor.indexOf('if (rainbowColor >= 0) {');
+const route = processor.slice(start, processor.indexOf('JSONArray filters',start));
+assert.ok(route.indexOf('drawSelectedOverlay') < route.indexOf('paths(assets, "grain")'));
+assert.ok(route.indexOf('paths(assets, "grain")') < route.indexOf('KonoRainbow.tint'));
+assert.ok(route.indexOf('KonoRainbow.tint') < route.indexOf('paths(assets, "dust"'));
+assert.match(processor,/if \(!film.originalRainbow\) applyDarkroom/);
+assert.match(processor,/!singleUseLab && filter/);
+assert.match(processor,/if \(!reusableAssetsActive\) overlay.recycle\(\)/);
+const gpu = readFileSync('android/app/src/main/java/com/konocam/app/KonoGpuProcessor.java','utf8');
+assert.match(gpu,/uniform1f\(program, "uOriginalRainbow"/);
+assert.match(gpu,/uniform1f\(darkroomProgram, "uOriginalRainbow"/);
+const darkroom = readFileSync('android/app/src/main/java/com/konocam/app/KonoDarkroom.java','utf8');
+assert.match(darkroom,/uniform float uOriginalRainbow;/);
+assert.ok(darkroom.indexOf('if (uOriginalRainbow > 0.5)') < darkroom.indexOf('vec3 surround'));
+console.log('Rainbow native stage order, isolation and cached-asset ownership checks passed.');

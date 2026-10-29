@@ -1,0 +1,62 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+import {videoGestureAction,videoCameraSupported} from '../web/videoMode.js';
+import {readStoredVideoGrain,writeStoredVideoGrain} from '../web/preferences.js';
+import {isSettingsKey} from '../web/settingsSync.js';
+const read=name=>fs.readFileSync(new URL('../'+name,import.meta.url),'utf8');
+for(const paused of [false,true]) {
+  assert.equal(videoGestureAction({active:false,paused,busy:false},true),'start');
+  assert.equal(videoGestureAction({active:true,paused,busy:false},true),'stop');
+  assert.equal(videoGestureAction({active:false,paused,busy:false},false),null);
+  assert.equal(videoGestureAction({active:true,paused,busy:false},false),paused?'resume':'pause');
+  for(const hold of [false,true])assert.equal(videoGestureAction({active:true,paused,busy:true},hold),null);
+}
+for(const name of ['135 M3','BOOTH','Pen','120 SG','ROMA','Rainbow'])assert.equal(videoCameraSupported({name}),false);
+assert.equal(videoCameraSupported({name:'Minilux GR',doubleExposureRecipe:{}}),false);
+assert.equal(videoCameraSupported({name:'135 GR'}),true);
+const values=new Map();globalThis.window={localStorage:{getItem:key=>values.get(key),setItem:(key,value)=>values.set(key,value)}};
+assert.equal(readStoredVideoGrain(),false);writeStoredVideoGrain(true);assert.equal(readStoredVideoGrain(),true);
+assert.ok(isSettingsKey('kono-video-grain'));
+const app=read('web/app.js');
+assert.ok(app.indexOf('let videoIndicator;')<app.indexOf('\nmain();'),'Video UI exists before startup reads it');
+assert.match(app,/async function initializeApp\(\) \{\s*startAdaptiveShell\([^\n]*\);\s*galleryRotationAnchor \?\?= installGalleryRotationAnchor\(mobileGallery,galleryGrid\)/,
+  'Install the gallery anchor only after DOM bindings initialize, not during top-level await');
+assert.match(app,/if\(state.videoMode\)\{handleVideoGesture\(false\)/);
+assert.match(app,/if\(state.videoMode\)handleVideoGesture\(true\)/);
+assert.match(app,/videoGrain:state.videoGrainEnabled/);
+assert.match(app,/if\(event.state==='status'\)\{updateVideoIndicator\(\);return;\}/,'Timer updates must not rebuild the camera UI');
+assert.match(app,/previewAspect: state.videoMode \? 9\/16/);
+assert.match(app,/if \(!state.videoMode && wasLongPress/,'Long press release must not stop a newly started video');
+const controller=read('android/app/src/main/java/com/konocam/app/KonoCameraController.java');
+assert.match(controller,/pending\.withAudioEnabled\(\)/);assert.match(controller,/activeVideoRecording.pause\(\)/);
+assert.match(controller,/activeVideoRecording.resume\(\)/);
+assert.match(controller,/videoCapture != null && activeVideoRecording == null/,'Freeze recording rotation');
+assert.match(controller,/List.of\(Quality.FHD,Quality.HD,Quality.SD\)/,'HD must be explicitly selectable: fallback relative to HD excludes HD itself');
+const bridge=read('android/app/src/main/java/com/konocam/app/KonoNativeBridgePlugin.java');
+assert.doesNotMatch(bridge,/movingCapture.processRecordedVideo/,'Never use the old Bitmap video pipeline');
+assert.match(bridge,/videoDeveloper.prepare\(recipe\)/);assert.match(bridge,/videoDeveloper.ready/);
+const developer=read('android/app/src/main/java/com/konocam/app/KonoVideoDeveloper.java');
+assert.match(developer,/WORKING_COLOR_SPACE_ORIGINAL/,'Photo LUTs operate on non-linear SDR values');
+assert.match(developer,/MimeTypes.VIDEO_H264/);assert.match(developer,/MimeTypes.AUDIO_AAC/);
+assert.ok(developer.indexOf('gallery.writeFile')<developer.indexOf('file:job.listFiles()'));
+assert.match(developer,/findByCaptureId\("video-"\+job.getName\(\)\)/,'Recovery cannot duplicate a saved clip');
+assert.match(developer,/new File\(context.getFilesDir\(\),"pending-videos"\)/);
+assert.match(developer,/originalRetained/);
+const shader=read('android/app/src/main/java/com/konocam/app/KonoVideoShader.java');
+assert.doesNotMatch(shader,/getFrameAt|glReadPixels/);assert.match(shader,/presentationTimeUs/);
+assert.match(shader,/recipe.optBoolean\("videoGrain"\)/);
+assert.match(shader,/KonoGpuProcessor.FRAGMENT_SHADER/);
+// Run the app's real gesture dispatcher with a mocked bridge, not a second model of it.
+let calls=[];
+const state={videoNativeRecordingActive:false,videoPaused:false,videoCommandPending:false,videoCaptureInProgress:false};
+const context=vm.createContext({state,videoGestureAction,startNativeVideoRecording:async()=>calls.push('start'),
+  stopNativeVideoRecording:async()=>calls.push('stop'),getNativeBridge:()=>({pauseVideoRecording:async args=>calls.push(args.paused?'pause':'resume')}),updateMobileCameraState(){}});
+const start=app.indexOf('async function handleVideoGesture(');
+vm.runInContext(app.slice(start,app.indexOf('\nfunction initializeCameraBrowser',start)),context);
+await context.handleVideoGesture(false);assert.deepEqual(calls,[]);
+await context.handleVideoGesture(true);assert.deepEqual(calls,['start']);
+state.videoNativeRecordingActive=true;
+await context.handleVideoGesture(false);state.videoPaused=true;await context.handleVideoGesture(false);
+await context.handleVideoGesture(true);assert.deepEqual(calls,['start','pause','resume','stop']);
+console.log('Video: gesture dispatch, busy guards, native route, audio/rotation, recovery, grain defaults and settings sync passed.');

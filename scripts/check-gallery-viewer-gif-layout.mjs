@@ -82,9 +82,10 @@ const checks = [
     pattern: /\.mobile-gallery__grid \{[\s\S]*display: grid;[\s\S]*gap: 0\.5rem;[\s\S]*grid-auto-flow: dense;[\s\S]*grid-auto-rows: 6px;[\s\S]*grid-template-columns: repeat\(2, minmax\(0, 1fr\)\);/,
   },
   {
-    name: "gallery three-column setting maps to CSS grid columns",
+    // The legacy "two-column" key now selects the single-column gallery (see test-gallery-columns.mjs).
+    name: "gallery single-column setting maps to CSS grid columns",
     source: stylesSource,
-    pattern: /body\.gallery-two-column \.mobile-gallery__grid \{[\s\S]*grid-template-columns: repeat\(3, minmax\(0, 1fr\)\);[\s\S]*\}/,
+    pattern: /body\.gallery-two-column \.mobile-gallery__grid \{\s*grid-template-columns: minmax\(0, 1fr\);/,
   },
   {
     name: "gallery cards span adaptive masonry rows",
@@ -107,9 +108,19 @@ const checks = [
     pattern: /\.gallery-viewer img\[hidden\],\s*\.gallery-viewer video\[hidden\] \{\s*display: none;\s*\}/,
   },
   {
-    name: "short-screen viewer keeps close control within the image stage",
+    name: "viewer keeps close control within the image stage at all sizes",
     source: stylesSource,
-    pattern: /@media \(max-height: 700px\), \(orientation: landscape\) \{[\s\S]*\.gallery-delete-button \{[\s\S]*right: 4px;[\s\S]*top: 4px;[\s\S]*transform: none;/,
+    pattern: /\.gallery-delete-button \{[\s\S]*right: 8px;[\s\S]*top: 8px;[\s\S]*transform: none;/,
+  },
+  {
+    name: "viewer gives photo remaining height above an external control dock",
+    source: stylesSource,
+    pattern: /\.gallery-viewer \{[\s\S]*grid-template-rows: minmax\(0, 1fr\) auto;[\s\S]*\.gallery-viewer__dock \{/,
+  },
+  {
+    name: "preset and actions live outside the photo stage",
+    source: indexSource,
+    pattern: /<\/video>\s*<\/div>\s*<section class="gallery-viewer__dock"[\s\S]*id="galleryPresetSelect"[\s\S]*id="gallerySaveButton"[\s\S]*id="galleryCloseButton"[\s\S]*<\/section>/,
   },
   {
     name: "virtual gallery spacers span all grid columns and enough rows",
@@ -139,7 +150,10 @@ const checks = [
   },
 ];
 
-const failures = checks.filter((check) => !check.pattern.test(check.source) || check.rejectPattern?.test(check.source));
+// The Android pipeline skips iOS AppDelegate invariants; this branch does not carry current iOS code.
+const androidOnly = process.argv.includes("--android-only");
+const activeChecks = androidOnly ? checks.filter((check) => check.source !== nativeSource) : checks;
+const failures = activeChecks.filter((check) => !check.pattern.test(check.source) || check.rejectPattern?.test(check.source));
 
 if (failures.length) {
   console.error("Gallery viewer/GIF/layout invariant check failed:");
@@ -149,4 +163,4 @@ if (failures.length) {
   process.exit(1);
 }
 
-console.log(`Gallery viewer/GIF/layout invariants ok (${checks.length} checks).`);
+console.log(`Gallery viewer/GIF/layout invariants ok (${activeChecks.length} checks${androidOnly ? ", iOS skipped" : ""}).`);

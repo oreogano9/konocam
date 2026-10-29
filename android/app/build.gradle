@@ -17,8 +17,8 @@ android {
         applicationId "com.konocam.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 5
-        versionName "1.0.4-film-beta.2"
+        versionCode 92
+        versionName "1.0.6-beta.3"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -47,8 +47,9 @@ android {
             versionNameSuffix "-debug"
         }
         release {
-            minifyEnabled true
-            shrinkResources true
+            // R8 currently produces invalid capture-callback bytecode in release builds.
+            minifyEnabled false
+            shrinkResources false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             if (hasReleaseSigning) {
                 signingConfig signingConfigs.release
@@ -66,12 +67,17 @@ android {
 }
 
 repositories {
+    maven {
+        url 'https://jitpack.io'
+        content { includeGroup 'com.github.dburckh' }
+    }
     flatDir{
         dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'
     }
 }
 
 dependencies {
+    implementation 'com.github.dburckh:AndroidLibRaw:2.0.7'
     coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.0.3'
     implementation fileTree(include: ['*.jar'], dir: 'libs')
     implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
@@ -91,10 +97,35 @@ dependencies {
     }
     implementation "androidx.exifinterface:exifinterface:1.4.2"
     implementation "androidx.work:work-runtime:2.11.2"
+    implementation "androidx.media3:media3-transformer:1.11.1"
+    implementation "androidx.media3:media3-effect:1.11.1"
     implementation "com.github.bumptech.glide:glide:3.7.0"
 }
 
 apply from: 'capacitor.build.gradle'
+
+// Instrumentation-only interface. Release assets never contain an automated shutter hook.
+def performanceAssets = layout.buildDirectory.dir('generated/performanceAssets')
+android.sourceSets.debug.assets.srcDir(performanceAssets)
+def preparePerformanceAssets = tasks.register('prepareDebugPerformanceAssets') {
+    def source = file('src/main/assets/public/app.js')
+    def hook = rootProject.file('../scripts/android-performance-hook.js')
+    inputs.file(source)
+    inputs.file(hook)
+    outputs.dir(performanceAssets)
+    doLast {
+        def target = performanceAssets.get().file('public/app.js').asFile
+        target.parentFile.mkdirs()
+        target.text = source.text + '\n' + hook.text
+    }
+}
+tasks.configureEach { task ->
+    // Lint reads debug assets too, so it must also wait for the generated hook.
+    if (task.name == 'mergeDebugAssets' || task.name == 'lintAnalyzeDebug'
+        || task.name == 'generateDebugLintReportModel' || task.name == 'generateDebugLintModel') {
+        task.dependsOn(preparePerformanceAssets)
+    }
+}
 
 try {
     def servicesJSON = file('google-services.json')

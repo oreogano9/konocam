@@ -1,0 +1,152 @@
+.camera-browser {
+  --camera-browser-gap: 10px;
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  height: 100dvh;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  border-radius: 0;
+  box-shadow: none;
+  background: #000;
+  color: #fff;
+  font: inherit;
+  overflow: hidden;
+  overscroll-behavior: none;
+  box-sizing: border-box;
+}
+.camera-browser[open] {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+}
+.camera-browser::backdrop { background: #000; }
+.camera-browser [hidden] { display: none !important; }
+.camera-browser :is(.camera-browser__rating-option, .camera-browser__pick-sample) {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  box-shadow: none;
+  cursor: pointer;
+}
+.camera-browser__icon { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.camera-browser__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: var(--camera-content-height);
+  align-content: start;
+  overflow-anchor: none;
+  gap: var(--camera-browser-gap);
+  min-width: 0;
+  min-height: 0;
+  margin: 10px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: none;
+  overscroll-behavior: contain;
+  touch-action: var(--camera-browser-pan, pan-y);
+  -webkit-overflow-scrolling: touch;
+}
+.camera-browser__return-edge {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: 28px;
+  touch-action: none;
+  pointer-events: none;
+}
+.camera-browser__return-edge[data-active="true"] { pointer-events: auto; }
+.camera-browser__grid::-webkit-scrollbar { display: none; }
+.camera-browser .camera-browser__card {
+  position: relative;
+  display: block;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: #101010;
+  color: #fff;
+  font: inherit;
+  text-align: left;
+  overflow: hidden;
+  cursor: pointer;
+  touch-action: var(--camera-browser-pan, pan-x);
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+.camera-browser__card-content {
+  position: absolute;
+  left: 50%; top: 50%;
+  width: var(--camera-content-width, 100%);
+  height: var(--camera-content-height, 100%);
+  transform: translate(-50%, -50%);
+  transform-origin: center;
+  transition: transform 280ms ease, width 280ms ease, height 280ms ease;
+  pointer-events: none;
+}
+.camera-browser__photo { position:absolute;left:50%;top:50%;width:var(--camera-content-height);height:var(--camera-content-width);object-fit: cover;transform:translate(-50%,-50%) rotate(90deg); }
+.camera-browser__frame { position:absolute;left:25%;top:75%;width:calc(var(--camera-content-height) * .5 - 12px);height:calc(var(--camera-content-width) * .5 - 12px);object-fit: contain;object-position:center;transform:translate(-50%,-50%) rotate(90deg);transform-origin:center; }
+.camera-browser__name {
+  position: absolute; top: 8px; left: 8px; right: 60px;
+  font-size: clamp(12px, 2.5vw, 16px); font-weight: 500; line-height: 1.25;
+  text-shadow: 0 1px 3px #000, 0 0 8px #000;
+  overflow-wrap: anywhere;
+  transform: rotate(var(--camera-content-angle, 0deg));
+  transform-origin: 0 0;
+  transition: transform 280ms ease;
+}
+.camera-browser__stars { position: absolute; top: 8px; right: 8px; display: flex; gap: 2px; color: var(--ui-accent, #e8b640); transform:rotate(var(--camera-content-angle,0deg));transition:transform 280ms ease; }
+.camera-browser__stars .camera-browser__icon { width: 14px; height: 14px; fill: currentColor; }
+.camera-browser__grid[data-turn="1"] .camera-browser__name {
+  left:26px;top:8px;right:auto;width:calc(var(--camera-content-height) - 16px);
+}
+.camera-browser__grid[data-turn="2"] .camera-browser__name {
+  left:calc(var(--camera-content-width) - 64px);top:26px;right:auto;width:calc(var(--camera-content-width) - 80px);
+}
+.camera-browser__grid[data-turn="3"] .camera-browser__name {
+  left:8px;top:calc(var(--camera-content-height) - 8px);right:auto;
+  width:calc(var(--camera-content-height) - 16px);
+}
+.camera-browser__grid:is([data-turn="1"],[data-turn="3"]) .camera-browser__stars {top:24px;right:16px;}
+.camera-browser__placeholder { position: absolute; inset: 0; display: grid; place-items: center; padding: 20px; font-size: 12px; color: #aaa; text-align: center; }
+.camera-browser__empty { position: absolute; inset: 44px 0 0; display: grid; place-items: center; color: #aaa; font-size: 14px; pointer-events: none; }
+.camera-browser__status { position: absolute; left: 16px; right: 16px; bottom: 12px; margin: 0; padding: 8px; font-size: 13px; background: #000; color: #fff; pointer-events: none; }
+.camera-browser__status:empty { display: none; }
+.camera-browser__rating-popup { position: absolute; inset: 0; pointer-events: none; }
+.camera-browser__rating-pill {
+  position: absolute; width: 44px; height: 168px; padding: 4px 0;
+  box-sizing: border-box;
+  display: flex; flex-direction: column; align-items: center;
+  border-radius: 24px; background: #fff; color: #171717;
+  box-shadow: 0 3px 18px #0008; pointer-events: auto;
+}
+.camera-browser .camera-browser__rating-option { flex: 1; min-height: 0; height: 38px; }
+.camera-browser__rating-option.is-filled .camera-browser__icon { fill: currentColor; }
+.camera-browser__zero { display: block; width: 14px; height: 14px; border-radius: 50%; background: #a3a3a3; }
+.camera-browser .camera-browser__pick-sample {
+  position: absolute; width: 48px; height: 48px;
+  border-radius: 50%; background: #fff; color: #171717; pointer-events: auto;
+  box-shadow: 0 3px 18px #0008; transition: transform 150ms ease;
+}
+.camera-browser__pick-sample.is-active { transform: scale(1.2); }
+.camera-browser button:focus-visible { outline: 2px solid #fff; outline-offset: -3px; }
+.camera-browser :is(.camera-browser__rating-option, .camera-browser__pick-sample):focus-visible { outline-color: #000; }
+.camera-browser--rating :is(.camera-browser__grid, .camera-browser__card) { touch-action: none; }
+@media (prefers-reduced-motion: reduce) {
+  .camera-browser__card-content, .camera-browser__pick-sample { transition: none; }
+}

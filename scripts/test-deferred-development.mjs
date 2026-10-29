@@ -1,0 +1,30 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+import {SETTINGS_KEYS} from '../web/settingsSync.js';
+
+const read = path => fs.readFileSync(new URL(path, import.meta.url), 'utf8');
+const app = read('../web/app.js');
+const bridge = read('../android/app/src/main/java/com/konocam/app/KonoNativeBridgePlugin.java');
+const controller = read('../android/app/src/main/java/com/konocam/app/KonoCameraController.java');
+assert.ok(bridge.includes('enqueueDevelopment(() ->'), 'Capture must use the idle queue');
+assert.ok(bridge.includes('notifyListeners("nativePhotoDurable"'), 'Release the shutter as soon as the original is durable');
+assert.ok(bridge.indexOf('pendingCaptureStore.markCaptured(pendingCapture)') < bridge.indexOf('notifyListeners("nativePhotoDurable"'), 'Never release before durability');
+assert.ok(bridge.includes('if (postponed) developmentQueue.addFirst(job)'), 'Recheck the gate on the processing thread');
+assert.ok(bridge.includes('developmentDelayMs() > 0) return;'), 'Recovered originals share the gate');
+assert.ok(bridge.includes('MODE_GALLERY.equals'), 'Opening gallery drains the queue');
+assert.ok(bridge.includes('if (doubleExposure) { processingExecutor.execute(job); return; }'), 'First exposure guide remains immediate');
+assert.ok(controller.includes('ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY'));
+assert.ok(controller.includes('ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY'));
+assert.ok(controller.includes('.setJpegQuality(highestQuality ? 100 : 96)'));
+assert.ok(SETTINGS_KEYS.includes('kono-highest-quality'));
+
+const fn = app.slice(app.indexOf('function getCameraSaveMaxSide('), app.indexOf('\nasync function resizeBlobForHalfSizeSave'));
+const state = {highestQuality: true, halfSizeSave: true, nativePhotoMaxSide: 2800};
+const context = vm.createContext({state, MOBILE_SAVE_MAX_SIDE: 4032, getNativePlatform: () => 'android'});
+vm.runInContext(fn, context);
+assert.equal(vm.runInContext('getCameraSaveMaxSide()', context), 4032, 'Quality overrides half-size and memory-class default');
+state.highestQuality = false;
+assert.equal(vm.runInContext('getCameraSaveMaxSide()', context), 2016);
+assert.equal(vm.runInContext('getCameraSaveMaxSide({highestQuality:true})', context), 4032, 'Queued recipe retains its quality');
+console.log('Deferred development and highest-quality checks passed.');

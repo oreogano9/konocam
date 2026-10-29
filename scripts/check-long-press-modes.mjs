@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 
 const appSource = readFileSync(new URL("../web/app.js", import.meta.url), "utf8");
+const preferencesSource = readFileSync(new URL("../web/preferences.js", import.meta.url), "utf8");
 const htmlSource = readFileSync(new URL("../web/index.html", import.meta.url), "utf8");
 const cssSource = readFileSync(new URL("../web/styles.css", import.meta.url), "utf8");
 const nativeSource = readFileSync(new URL("../ios/App/App/AppDelegate.swift", import.meta.url), "utf8");
@@ -8,12 +9,12 @@ const nativeSource = readFileSync(new URL("../ios/App/App/AppDelegate.swift", im
 const checks = [
   {
     name: "long press mode persists across Android restarts",
-    source: appSource,
+    source: appSource + "\n" + preferencesSource,
     patterns: [
       /shutterLongPressAction: readStoredShutterLongPressAction\(\)/,
       /shutterLongPressActionSelect\?\.addEventListener\("change"[\s\S]*writeStoredShutterLongPressAction\(state\.shutterLongPressAction\)/,
       /function readStoredShutterLongPressAction\(\)[\s\S]*localStorage\.getItem\(SHUTTER_LONG_PRESS_ACTION_STORAGE_KEY\)/,
-      /function writeStoredShutterLongPressAction\(value\)[\s\S]*localStorage\.setItem\([\s\S]*SHUTTER_LONG_PRESS_ACTION_STORAGE_KEY/,
+      /function writeStoredShutterLongPressAction\(value\)[\s\S]*writeChoice\(SHUTTER_LONG_PRESS_ACTION_STORAGE_KEY, SHUTTER_LONG_PRESS_ACTION_VALUES, value, "gif"\)/,
     ],
     reject: /androidPlatform[\s\S]{0,240}state\.shutterLongPressAction = "focus"/,
   },
@@ -25,7 +26,7 @@ const checks = [
   },
   {
     name: "legacy stored video mode migrates to focus mode",
-    source: appSource,
+    source: preferencesSource,
     patterns: [
       /const SHUTTER_LONG_PRESS_ACTION_VALUES = new Set\(\["gif", "focus"\]\)/,
       /if \(value === "video"\)[\s\S]*return "focus"/,
@@ -196,7 +197,10 @@ const checks = [
   },
 ];
 
-const failures = checks.filter((check) => {
+// The Android pipeline skips iOS AppDelegate invariants; this branch does not carry current iOS code.
+const androidOnly = process.argv.includes("--android-only");
+const activeChecks = androidOnly ? checks.filter((check) => check.source !== nativeSource) : checks;
+const failures = activeChecks.filter((check) => {
   const patterns = check.patterns ?? [check.pattern];
   return patterns.some((pattern) => !pattern.test(check.source))
     || Boolean(check.reject?.test(check.source));
@@ -210,4 +214,4 @@ if (failures.length) {
   process.exit(1);
 }
 
-console.log(`Long press mode invariants ok (${checks.length} checks).`);
+console.log(`Long press mode invariants ok (${activeChecks.length} checks${androidOnly ? ", iOS skipped" : ""}).`);

@@ -1,0 +1,28 @@
+.camera-video-controls {
+  position: fixed;
+  top: max(12px, env(safe-area-inset-top));
+  right: max(12px, env(safe-area-inset-right));
+  z-index: 180;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: #fff;
+  font: 14px monospace;
+  text-shadow: 0 1px 3px #000;
+}
+.camera-video-controls[hidden] { display: none; }
+.camera-video-controls button {
+  width: 44px;
+  height: 44px;
+  border: 1px solid #ffffff45;
+  border-radius: 50%;
+  background: #0004;
+  color: #fff;
+  font-size: 28px;
+}
+.camera-video-status {display:flex;align-items:center;gap:8px;}
+.camera-video-dot {width:12px;height:12px;border:2px solid var(--video-recording-red);border-radius:50%;box-sizing:border-box;}
+.camera-video-controls[data-active="true"] .camera-video-dot {background:var(--video-recording-red);}
+.camera-video-controls[data-paused="true"] .camera-video-dot {background:transparent;}
+body.video-mode-active .double-exposure-button,
+body.video-mode-active #doubleExposureGuide {display:none!important;}

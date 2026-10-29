@@ -1,6 +1,104 @@
 # KONO APP
 
-Last updated: 2026-06-02 17:55 CEST
+Future goal: [Sony a6400 SD-card JPEG import with date range and deduplication](docs/SONY_SD_IMPORT_GOAL.md). Requested 2026-10-05; not implemented.
+
+## 2026-10-05 Beta 44 Camera Return Orientation Handoff
+
+- Explicit page intent now owns orientation; the return animation cannot enable gallery rotation again.
+- Committed landscape returns request portrait and wait for stable viewport dimensions before revealing the camera. A second resize restarts the stability window; backgrounding/reset cancels obsolete returns. Failed rotation leaves the gallery usable.
+- Landscape swipe prewarming is deferred until return is committed. Framework window rotation uses jump-cut because the app covers resizing and animates its own page reveal; the intermediate crossfade still spun an old gallery snapshot in device recordings.
+- Beta 43 was installed but user observed a portrait gallery flash and a small camera shell flash. Beta 44 keeps the gallery background opaque while layout settles, prepares full-screen native geometry under the gallery cover, and uses the same guarded reveal for warm/cold returns. Native expanded-preview confirmation now resolves after the UI-thread update.
+- Focused handoff, view-memory, viewfinder, gallery rotation/gesture and transition checks pass. Native orientation request/layout logs are available under KonoOrientation for device verification.
+- Final signed code 47 installed on the cable-connected JELLYS0000015609, preserving data. Four repeat page-switch scenarios passed in both camera sizes; recordings confirm that the intermediate live portrait gallery and small-before-full camera reveal are covered. Android unit tests and focused web regressions pass. A brief black cover remains during window resizing; hands-on animation feel still needs user confirmation.
+- Final APK SHA-256: 3203c1c0f9ea055c13c4de7d8f6f8cca6617baa6c253f50127832cd964b4bb27. Archived in iCloud under Apps/KONO CAM/Android/Releases/1.0.5-film-beta.44/KONO-CAM.apk. No AWS publication in this pass.
+
+## 2026-10-05 Beta 42 View Memory And Rotation Stabilization
+
+- Separate preferred viewfinder size from its temporary visibility. Warm and cold gallery returns restore the last full/small mode; stopping the camera no longer erases the choice.
+- Remove fixed-orientation seeding plus delayed FULL_SENSOR command. Native now makes one requested-orientation change per committed page change.
+- Gallery orientation follows explicit page intent, not hardware-active/stopping flags. Prewarming retains gallery rotation until return finishes; stale bridge replies are revision-guarded.
+- Regression tests cover full/small restoration, hardware stop without portrait relock, prewarm without rotation change, and a single native orientation command.
+- Code 45 installed on both Wi-Fi phones. Primary-device check: hold to full screen, swipe to landscape gallery, wait beyond warm-camera shutdown, then Camera returns to full screen. Physical rotation while holding/moving the phone still needs user confirmation.
+
+## 2026-10-05 Beta 41 Viewfinder Hold Ownership
+
+- Camera swipe start no longer steals pointer capture from the viewfinder. The viewfinder captures its own pointer so move/up events reach the hold handler; swipe events still bubble to the parent and movement cancels the hold.
+- Added a regression test asserting no parent pointer capture for viewfinder touches, while retaining it elsewhere. Existing hold/tap/swipe and brightness tests remain passing.
+
+## 2026-10-05 Beta 40 Shooting And Landscape Gallery
+
+- Long-press viewfinder for 450ms to enter/leave full screen with haptic confirmation; short taps in full screen capture photos. Movement/cancellation suppress both actions.
+- Counter-rotate the visual guide orientation reference; retain the existing center tilt behavior and bubble morph.
+- Camera pages use full window brightness. Gallery/settings/background restore system brightness (-1), not a global system-setting change.
+- Enter rotatable gallery using tracked physical camera orientation before enabling full sensor rotation; suppress the transient wrong-orientation gallery layout with a bounded fallback.
+- Landscape gallery uses dynamic viewport height, centered aspect-preserving photos, no inherited vertical scroll, and absolutely positioned import/empty UI. The dynamically inserted import menu previously pushed the strip down and enabled unwanted vertical offset of the rail.
+- Android unit tests, viewfinder gesture/brightness tests, gallery pagination/gesture tests and camera-transition checks pass. Broader legacy stability/long-press invariant checks still report failures and are not claimed as passing.
+- Installed code 43 on the primary Wi-Fi debug phone. Verified long-hold entry and exit visually, shooting brightness override 1.0, automatic landscape gallery entry with correctly aligned strip/rail, and gallery brightness override restored to system (NaN in dumpsys display). Physical guide rotation direction still needs hands-on confirmation.
+
+## 2026-10-05 Beta 39 Rainbow Core Matching
+
+- Removed Lith Print and Ektar 100 from the camera picker; retained legacy recipe compatibility for existing photo metadata.
+- Traced original Rainbow vignette, LUT, grain, tint, bloom, dust and frame order. Native Rainbow now bypasses KONO creative film/darkroom processing and places vignette before LUT, grain before tint, dust afterwards.
+- Kept Single Use Lab isolated and prevented cached vignette bitmap recycling.
+- Exact soft-light equation and base-color preservation passed a real-device GPU instrumentation test; classifier, route and removed-camera compatibility checks passed.
+- Full parity remains incomplete: original config/tints, blur parameters, bloom and day/color frame textures are missing; grain placement and dust geometry require further validation. See docs/RAINBOW_ORIGINAL_PROCESSING.md and the parity progress tracker.
+
+## 2026-10-05 NOMO Camera Parity Audit Tracker
+
+- Living camera-by-camera inventory, special-camera list, implementation gaps and progress checklist: [NOMO Camera Parity Progress](docs/NOMO_CAMERA_PARITY_PROGRESS.md).
+- Audited 53 active NOMO cameras plus two KONO studies; all 55 referenced-asset records pass structural checks. This does not certify original visual parity. No app behavior or APK changes in this audit.
+
+## 2026-10-05 INS A Original Water Blending
+
+- Beta 38 / code 41: original NOMO decompilation confirms Water uses GPUImage polynomial soft-light at v / 10, not Screen. INS A v=10 remains full opacity; corrected Android GPU, CPU fallback and web preview paths instead of arbitrarily weakening the texture.
+- Frame opacity and random one-of-three Water selection remain unchanged. Existing photos are not rewritten. See docs/INS_A_WATER_BLEND.md for source evidence and formula.
+- Water regression checks, frame-set tests, web syntax and Android unit tests pass.
+
+## 2026-10-05 INS 70 Square Capture And Transparent PNG
+
+- Included follow-up: Frames groups randomized variants into seven set cards. Selection includes its associated textures/stages without replacing the chosen color camera; historical variant selections/favorites map to the set. Native rendering randomizes frame/water plus independently seeded dust/grain/leaks. Actual set grain textures do not double with procedural grain.
+- Native level guide side lines animate quarter-turn orientation changes over 280 ms along the shortest rotation, and interrupted rotations retarget from their current angle. Animators stop when hidden/detached. Rotation math has dedicated Android unit tests.
+
+- Beta 37 / code 40: INS 70 captures square image content and has a square expanded native viewfinder. Its approved paper frame retains its portrait shape.
+- Captures/imports and saved INS 70 edits export both the normal white-background JPG and a lossless PNG with clean transparent exterior/shadow. One local gallery record owns both files; replacing a preset refreshes/removes the PNG, and local deletion removes it.
+- Other frames are unchanged. Companion PNGs are local/export-only; current cloud sync continues with its existing JPEG/original route.
+- Focused INS 70 checks, gallery save race tests, Android unit tests and signed release build are checked. Legacy web invariant suites still contain unrelated iOS/video/three-column assumptions and do not all pass. No physical-device verification or AWS publication is implied.
+
+
+## 2026-10-03 Repeated Update Prompt Fix
+
+- Beta 19 / code 22 adds native and UI installed-version guards and clears stale cached update flags on launch.
+- `KonoCloudUpdatePolicyTest` covers equal, older, absent, and genuinely newer advertised versions; Android unit tests and JS syntax checks passed.
+- This supersedes the source-only follow-up described below. Installed beta 19 / code 22 on `JELLYS0000060902` with data-preserving USB replacement to stop the stale beta-18 prompt immediately. AWS publication is separately verified.
+
+## 2026-10-03 Cloud Progress Update Test
+
+- Second updater verification passed on `JELLYS0000060902`: beta 18 / code 21 installed through Android with originating package `com.konocam.app`. Both phones now match.
+- On this phone the missing prompt returned after an app restart. Existing beta-17 prompts are suppressed for the session after being offered, and discovery waits behind sync.
+- Prepared and unit-tested `KonoCloudUpdatePolicy` to prevent an installed version from being offered via a stale cached availability flag. This follow-up is source-only, not included in the already-published beta 18; ship with the next distinct version code.
+
+- Beta 18 / code 21 adds shared-gallery record counts and per-file download progress, with an MB fallback for unknown sizes.
+- Progress updates are throttled to 500 ms. Already-cached photos count as checked records, not new downloads.
+- Update discovery now runs before photo downloads to avoid waiting for a large sync pass.
+- Android unit tests, signed release build, and existing signing-certificate verification passed.
+- Publish this build through the existing private AWS latest APK/manifest path, not USB installation, to test the in-app updater on the connected beta-17 phone.
+- Updater test passed on `JELLYS0000015609`: Android reports code 21 / beta 18, installation through `com.google.android.packageinstaller`, originating package `com.konocam.app`. No USB install was used for beta 18.
+
+## 2026-10-03 Shared Gallery And AWS Updates
+
+- Android release `1.0.5-film-beta.17`, version code 20, signed with the existing update key.
+- Shared photo cutoff is fixed at 3 October 2026 midnight Europe/Rome; older photos remain local.
+- Gallery-only bidirectional sync preserves developed JPEG, original, thumbnail, and editing recipe.
+- Durable deletion queue and AWS tombstones propagate deletion to synced app galleries, without deleting device Photos exports.
+- Private fixed-key latest APK/manifest publication; installer verifies checksum, package, version, and signing certificate and requires Android consent.
+- Installed successfully on first debug-connected phone `JELLYS0000060902`; camera reports ready and gallery loads.
+- Android unit tests and release/signature checks passed; cloud instrumentation compiled but was not run. AWS CLI list/write/read/delete permission smoke test passed using a temporary object.
+- Full `check:web` still reports four iOS-only long-press assertions. Android camera/gallery invariants and gallery-save race checks passed.
+- AWS latest APK and manifest published; completed APK and nonsecret guide archived under iCloud Projects/Jelly Camera and Music/Apps/KONO CAM/Android/1.0.5-film-beta.17.
+- Remaining verification: second-phone installation, matching cloud configuration, cross-device capture/edit/delete sync, and future update installer flow. Do not describe those as tested yet.
+- Protocol and setup: `docs/SHARED_GALLERY_AND_UPDATES.md`; publisher: `scripts/publish-cloud-update.mjs --publish`.
+
+Last updated: 2026-08-07 22:58 CEST
 
 Canonical requested note path:
 `/Users/konradparada/Library/Mobile Documents/iCloud~md~obsidian/Documents/Greenhouse/Dev/KONO APP.md`
@@ -9,7 +107,7 @@ Current blocker: macOS denies Codex access to the iCloud Obsidian folder with `O
 
 ## Current App Shape
 
-- Hybrid Capacitor iOS app with web UI in `web/` and native bridge in `ios/App/App/AppDelegate.swift`.
+- Hybrid Capacitor app with web UI in `web/`, an iOS native bridge in `ios/App/App/AppDelegate.swift`, and a native Android photo/GIF/video bridge under `android/`.
 - Correct Xcode project: `ios/App/App.xcodeproj`.
 - Mobile camera now defaults to native `AVCaptureSession` instead of browser `getUserMedia`.
 - UI remains HTML/CSS/JS inside Capacitor.
@@ -17,6 +115,237 @@ Current blocker: macOS denies Codex access to the iCloud Obsidian folder with `O
 - Desktop/import workflows still use the web renderer.
 
 ## Devlog
+
+### 2026-10-02 - Aspect-Safe Rotated Gallery
+
+- Rotatable landscape gallery browses along the phone's long edge (horizontal),
+  with Camera/Settings, selection controls and upload status in a left rail.
+- Thumbnail boxes preserve individual photo ratios and use contain rather than
+  crop. Portrait masonry row spans update on resize without reloading images.
+- Pagination and thumbnail preloading support both scroll axes; gallery swipe
+  return is portrait-only to avoid intercepting sideways browsing. Camera button
+  and hardware red-button return remain available in landscape.
+- Viewer side controls now support narrow Jelly Star landscape screens too.
+
+### 2026-10-02 - Clean Viewfinder And Gallery Rotation
+
+- Viewfinder tap toggles expanded native sensor preview; FIT_CENTER prevents
+  additional cropping. Camera PNG, corner masks and controls are hidden, while
+  B&W preview selection remains active. Tap again or Back restores the shell.
+- Red programmable button from gallery/viewer/settings/drawers returns to camera
+  only. Its matching release is consumed, so navigation cannot also take a shot.
+- Added saved, default-off Rotate gallery with phone setting. Native gallery
+  uses full-sensor UI orientation; camera/settings retain portrait lock. Files
+  and capture orientation metadata are not rewritten.
+- Unit tests, Java compilation, JS syntax and navigation gesture tests pass.
+
+### 2026-10-02 - Highlight Priority Metering
+
+- Added persisted, default-off toggle beside monochrome viewfinder.
+- Android samples a reusable 48x36 preview once per second, targeting broad
+  bright regions for AE only, without triggering AF. Uses -0.7 EV compensation
+  within the device range; unsupported region metering retains compensation.
+- Sampling pauses during photo processing/manual focus and stops with camera
+  teardown. No ImageAnalysis stream, shutter wait, or output-quality change.
+- Uniform/dark scenes use center; isolated hot pixels cannot steer metering.
+- This is custom highlight-oriented AE, not a vendor-provided metering mode.
+
+### 2026-10-02 - Optional Monochrome Viewfinder
+
+- Added persisted Black-and-white viewfinder toggle, off by default.
+- Android desaturates only the compatible CameraX preview display layer with a
+  hardware color matrix. Camera shell and captured JPEG processing stay unchanged.
+- Browser shooting preview uses CSS grayscale; setting reapplies on camera start.
+
+### 2026-10-02 - Photo-First Gallery Viewer
+
+- Photo stage fills available screen space without the old width cap, extra
+  margins, rounded border or short-screen height cap. Images remain contained,
+  never cropped or stretched.
+- Preset, camera name, Save and Delete sit in a compact separate bottom dock;
+  wide landscape screens use a side dock. Only Close overlays the photo.
+- Existing IDs, save/delete behavior and media loading remain unchanged.
+- Added layout invariants. Full web checks still stop at existing unrelated
+  iOS long-press/GIF/video bridge checks.
+
+### 2026-10-01 - Faster Physical Jelly Shutter Configuration
+
+- Disabling double/long shortcuts alone did not reduce the firmware wait.
+- Selecting Programmable key / None passes vendor key 401 directly to KONO in
+  4-9 ms. Four physical presses reached exposure and JPEG callbacks; three
+  unqueued shots took 466-480 ms from physical down to exposure, compared with
+  about 980 ms using the app-launch shortcut. One close follow-up waited longer.
+- Faster mode is left enabled. It no longer opens KONO through the system
+  shortcut from other apps. Original launch assignment remains stored; selecting
+  Shortcut settings restores it. No APK change or quality reduction needed.
+
+### 2026-10-01 - Hidden Android Status Bar
+
+- Release 1.0.5-film-beta.8 (code 11) hides only the top status bar on creation,
+  resume and regained window focus using AndroidX window insets. Navigation
+  controls remain available; an edge swipe can reveal the status bar temporarily.
+- No camera geometry, capture processing or global device settings were changed.
+
+### 2026-10-01 - Android 16 Jelly Button Compatibility
+
+- Recognize the Jelly Android 16 MAIN/LAUNCHER shortcut intent, retain legacy
+  blank-action handling, and support direct Jelly vendor key 401. Ready launch
+  intents dispatch synchronously; cold opens still do not shoot.
+- Installed signed release 1.0.5-film-beta.7 (code 10) over the existing app
+  without clearing data. Three physical red presses and three volume presses
+  each reached exposure and JPEG callbacks. Capture quality was not changed.
+- Physical red press to exposure measured 968-985 ms versus volume 495-530 ms.
+  Firmware waits 501-503 ms after red-button release before sending the intent.
+  Native CameraX request to exposure measured 257-294 ms across these six shots.
+- Android unit tests, signed release assembly, release lint and the focused
+  capture-pipeline JS tests passed. Generic web checks stop on existing
+  iOS-specific long-press assertions. Details: docs/ANDROID16_RESPONSIVENESS.md.
+- No GitHub/store push. APK: dist/android/KONO-CAM-Beta.apk.
+
+### 2026-08-25 - Full-Quality Android Shutter Latency Pass
+
+- Normal Android still photography now binds only CameraX Preview plus full-resolution ImageCapture. The 1280x720 RGBA ImageAnalysis stream is attached lazily for GIF/video and removed when moving capture finishes, so it no longer competes for camera stream bandwidth during ordinary photos.
+- JPEG quality remains 96, the full native ImageCapture path remains active, and no preview-frame or reduced-resolution still fallback was introduced.
+- Native exposure diagnostics now include `requestToExposureMs`, measured immediately before CameraX `takePicture()` through `onCaptureStarted()`, so physical Jelly Star reports can compare actual sensor-start latency against the previous approximately 527 ms trace.
+- Web/stability checks, Android Java compilation, unit tests, release assembly, and APK v2 signature verification pass. Signed APK: `dist/android/KONO-CAM.apk`, 60,807,551 bytes, SHA-256 `2a8ec804dada30f0f08d4b019413d472fe6f7845309887a4f46a487633e781d5`. No GitHub/store push was performed.
+
+### 2026-08-07 22:58 CEST - Android-To-Mac Photo Pipeline Parity
+
+- Android remains the visual reference and its image renderer was not changed. Future Android cloud recipes now transport the previously omitted fade value and exact grain/dust/light-leak/vignette/stack selections.
+- Fixed the Mac LUT decoder swapping red and blue, and changed Mac processing from linear RGB to the display-sRGB space used by Android.
+- Replaced Mac's approximate exposure/contrast/saturation/temperature/tint/highlight/shadow/fade processing with Android's shader equations. Sharpen and disposable softness now use the Android source-neighbor, radius, and edge-mask math.
+- Mac overlay processing now uses Android-compatible selection indices, Java-stable hashes, alpha values, orientation gates, blend modes, tiling, ordering, frame regions, and McDonald's/Lunar Rabbits transforms. Camera catalog parameters decode safely whether stored as strings, numbers, or booleans.
+- The phone-developed JPEG remains the exact initial Mac preview. Ordinary adjustment changes apply deltas to that developed baseline, preventing legacy photos with incomplete texture metadata from jumping to a different look. Filter/overlay/crop/rotation changes re-render from the immutable original through the parity pipeline.
+- Uploaded recipes populate camera, intensity, rotation, crop, all phone tone/color values, fade, grain, dust, light leak, vignette, softness, and deterministic overlay state. Reset restores that loaded recipe; Save makes the saved result and recipe the next baseline.
+- Eight Mac tests pass, including legacy recipe decoding, mixed camera metadata, real LUT output, Android tone/detail equations, and McDonald's/620 B special-frame paths. Web checks and Android metadata compilation pass. Rebuilt, signed, installed, and launched `/Applications/KONO CAM.app`, and refreshed the Desktop copy.
+- Rebuilt metadata-complete signed APK: `dist/android/KONO-CAM.apk`, SHA-256 `ca0178afdd12fac7c2948019514b219aa90e8732b283d05e3656135a6bb12eb3`, using the existing update certificate. No GitHub or store push was performed.
+
+### 2026-08-07 22:09 CEST - Existing Android Photos Backfilled And Mac Preview Matched
+
+- Android cloud sync now scans existing `NativeGallery` photo metadata inside its background/gallery WorkManager job, so photos taken before cloud sync was enabled enter the durable upload queue too.
+- Successful uploads write app-private receipts. Backfill skips receipts and existing queue entries, while editing/replacing a photo invalidates its receipt and queues the updated version again. Invalid legacy records are skipped without blocking valid photos.
+- The Mac companion now opens the uploaded phone-developed JPEG as its exact initial preview instead of immediately approximating it through the Mac renderer. The uploaded recipe still preloads camera, intensity, overlay seed, KONO effects, manual adjustments, rotation, and crop controls; changing a control renders from the immutable original.
+- Mac refresh invalidates developed/thumbnail/recipe cache entries when a manifest `updatedAt` changes, and Reset returns to the uploaded phone recipe rather than generic defaults.
+- Verification passed: five Mac tests, all web checks, Android Java/test compilation, all 15 Jelly emulator instrumentation tests, Mac app signature verification, and exact signed-APK cold launch with no fatal event.
+- Signed APK: `dist/android/KONO-CAM.apk`, 60,707,529 bytes, SHA-256 `1aa20f83caa46ce6601fab8996003f1d28b11f592fe40c5194017c48b00861c4`. Mac app: `dist/macos/KONO CAM.app`. No GitHub or store push was performed.
+
+### 2026-08-07 21:38 CEST - Visible Android Cloud Upload Progress
+
+- Android Gallery now shows live cloud-backup state, including `Uploading N/M images`, waiting count, paused/error state, setup-required state, and completion.
+- Upload progress is persisted by the native worker and includes photos queued while a batch is already running. The web UI polls only while Gallery is visible, so camera mode receives no upload-status polling work.
+- Added stability assertions and Android instrumentation coverage for the native progress fields. All web checks and Android Java/test compilation pass.
+- Rebuilt signed `dist/android/KONO-CAM.apk`: 60,707,529 bytes, SHA-256 `880673b4b4d2b26b4cd6d7f5573118ba02fc91cc9bad346f6ad69cd00fe10d94`, using the existing update certificate.
+- Emulator runtime verification remains blocked because macOS reports only about 604 MB free and the Android emulator rejects startup for insufficient disk space. No GitHub or store push was performed.
+
+### 2026-08-07 21:13 CEST - KONO Cloud Destination Configured
+
+- Confirmed the restricted `codex-album-uploader` AWS profile and bucket `konrad-photo-portfolio-082237395700-eu-west-3-an` in `eu-west-3`.
+- Changed the shared KONO object prefix from the placeholder `photos/` to the existing `albums/KONO CAM/` folder across Mac, Android, web settings, cache paths, and cloud-format documentation.
+- Removed hardcoded Mac save/cache roots so all object keys now derive from the configured prefix.
+- Configured the local Mac companion without exposing credentials: public settings are in app preferences and the secret remains in macOS Keychain.
+
+### 2026-08-07 21:05 CEST - Shared App Logo On macOS
+
+- The Mac companion now uses the same 1024px black `KONO CAM` master artwork as the mobile app.
+- `scripts/build-macos-companion.mjs` generates a complete multi-resolution `KONOCAM.icns` during every build and packages it through `CFBundleIconFile`, so future Mac builds retain the icon automatically.
+- Rebuilt and ad-hoc signed `dist/macos/KONO CAM.app`; bundle metadata, icon resource, code signature, and launch were verified.
+
+### 2026-08-07 09:35 CEST - Android Signed-Release Launch Crash Fixed
+
+- Reproduced the crash from the exact signed APK. It was release-only: R8 kept the native bridge class but removed Capacitor's runtime `@CapacitorPlugin` metadata, causing a null dereference when `startCamera` checked camera permissions.
+- Android release rules now retain Capacitor annotation attributes/interfaces as well as the bridge class. The stability check fails if that protection is removed.
+- Rebuilt and installed `dist/android/KONO-CAM.apk`. Clean first launch survived the permission flow, and two camera-authorized cold launches reached `KONO camera ready` without a fatal exception.
+- Artifact: 60,564,879 bytes, SHA-256 `8fae8251d5484009f4c92bbb47be385adba952502c7d9c58b01e36a929c6414b`, signed with the existing update certificate. No GitHub/AltStore push was performed.
+
+### 2026-08-07 03:08 CEST - Android Capture Durability And Performance Hardening
+
+- Android CameraX now writes every accepted exposure directly to an fsynced app-private pending-capture journal before asynchronous filter/gallery work. Startup resumes interrupted entries; processing failure stores the exact same raw frame instead of recapturing.
+- Reused one OpenGL ES context, base/overlay shader programs, source/output textures, and unchanged LUT texture across photos. LUT/manual effects and NOMO overlays now finish before one chunked GPU readback, including the existing camera-specific region/frame geometry.
+- Reused the source texture as the overlay ping-pong target, so fused overlays do not require a third full-resolution render target. GPU readback and CPU fallback both use roughly 2 MiB row chunks instead of full-frame transfer arrays.
+- Added a maintained native gallery index, capture-aware visual deferral, cached off-thread camera-overlay decode, latest-only geometry updates, lifecycle-bound CameraX background/resume, and a bounded 10-entry startup hardware-shutter queue.
+- Android no longer creates gallery DOM while Gallery is hidden. Background thumbnail warming is cancellable, sequential, and capped at 12; visible thumbnails load near the viewport with no more than two Android decodes at once.
+- Enabled R8 plus resource shrinking for production release. Android asset preparation removes redundant payloads and losslessly converts selected PNGs to WebP; the current copy removes 64 files, converts 23 PNGs, and saves 77.1 MiB.
+- Added pending-capture and gallery-index instrumentation tests plus cold-camera, durable/processed shutter, and gallery open/scroll Macrobenchmarks. All web checks, Android lint, debug/release/benchmark assembly, all 13 emulator instrumentation tests, and all three five-iteration Macrobenchmarks pass without an ANR or fatal event.
+- Host-GPU Android 15 emulator regression baselines: 890.69 ms median cold initial display, 418.36 ms median shutter-to-durable, 1,056.86 ms median shutter-to-processed, and 19.53/32.69/48.65/83.42 ms gallery frame CPU P50/P90/P95/P99. These are not physical Jelly Star performance predictions.
+- Current generated release APK is `android/app/build/outputs/apk/release/app-release.apk`, 60,564,879 bytes (approximately 58 MiB), SHA-256 `c60472116a273c7e941fea8ba7c2bfc535abd8439f7c28d28fa51d8afc811772`, versus the prior approximately 76 MiB unshrunk build. Physical Jelly Star performance, real camera/flash, thermal, memory, and long-session testing remain required. No Spektrafilm work and no GitHub/AltStore/release push were performed.
+
+### 2026-08-03 00:52 CEST - Android Always-Camera Resume And Moving Capture
+
+- Android now returns to the shooting surface after Home, app switching, and screen off/on. Native resume events clear gallery viewer, selection mode, settings, drawers, and transition offsets before CameraX restarts.
+- Added Jelly hardware paths for volume, camera, and programmable red key events. A second launcher target named `KONO CAM Quick Shot` safely queues one cold-launch photo until the camera is operational; the ordinary launcher does not auto-capture.
+- Android out-of-focus mode now sets real Camera2 lens distance for close/far on supported cameras, falls back safely on fixed-focus cameras, and restores normal autofocus after a still or before GIF/video.
+- Added bounded filtered GIF capture with normal/boomerang variants and a working gallery loop toggle. Added bounded filtered H.264 video capture that processes/encodes one viewfinder frame at a time, uses no audio, and caps recordings at 30 seconds.
+- Native Android gallery listing/viewing now includes photo, GIF, and video records plus thumbnails; all variants share the UUID prefix so app-only deletion removes every sidecar without touching exported MediaStore copies.
+- Emulator proof: Quick Shot saved a real filtered photo; GIF saved/previewed at 480x720; a three-second video hold saved a readable 512x768 H.264 MP4 at about 7.3 FPS; close-focus used a supported 20-diopter manual request; nine native device tests pass.
+- Final signed APK: `dist/android/KONO-CAM.apk`, 80,025,494 bytes, SHA-256 `512715abb873b49f75cf656d9acf040783f2d1421205ad070c8553911ff0f942`; APK Signature Scheme v2 verification passed with the existing update certificate.
+- Spektrafilm remains excluded from Android assets, runtime, dependencies, and this implementation. No GitHub/AltStore push was performed. Physical Jelly Star testing remains required.
+
+### 2026-08-02 16:00 CEST - Android Fixed Preview And Aspect-Safe Overlay
+
+- Android camera UI and live-preview target rotation now stay portrait while the orientation sensor continues rotating saved JPEG output. Both simulated landscape directions kept the 480x854 Jelly-sized activity portrait and produced landscape 1856x1467 gallery records.
+- Removed the Android-only full-viewport overlay stretch. Camera PNGs retain their source aspect ratio and fit by height, with black side margins on wider screens instead of squished artwork or cropped controls.
+- Native overlay rendering now uses aspect-preserving `FIT_CENTER`, and the native camera parent/shell use black backing so transparent overscan does not reveal the web UI.
+- Added a small native four-corner cut mask above the overlay to hide bright/green rounded PNG edge pixels on the Jelly layout without changing viewfinder or control geometry.
+- Added stability invariants that reject sensor-driven preview target rotation, non-uniform Android overlay sizing, or removal of the native corner mask.
+- Verification: 480x854 Jelly emulator visual checks, left/right sensor injection, two landscape captures, seven connected Android tests, web checks, Java compilation, and diff whitespace checks passed. Physical-device validation remains required.
+- Updated signed APK: `dist/android/KONO-CAM.apk`, 79,861,430 bytes, SHA-256 `370234290b61f5c38f5ea7de54396345b3e77f15e98e687aa51c8bfdea351108`; the existing update certificate was reused.
+- No GitHub/AltStore push was performed.
+
+### 2026-08-02 15:15 CEST - Android Still-Photo Completion Pass
+
+- Scope remains Android still photos only. GIF/video stay disabled and Spektrafilm remains excluded from the Android assets, runtime, and dependency graph.
+- Corrected the release-test setup and proved a ten-press burst produces ten distinct local photos in 10.3 seconds on the 192 MB Jelly-sized emulator, without a fatal error, out-of-memory event, or rejected shutter.
+- Proved an accepted capture still completes when the app is immediately backgrounded or the screen is switched off; reopening returns to camera mode with an enabled native shutter.
+- Reduced the OpenGL ES offscreen EGL surface to 1x1 because rendering already uses an image-sized FBO, removing a redundant full-photo GPU allocation.
+- MediaStore export failure no longer rejects or duplicates a capture after its app-private processed/original files are safely written.
+- Fixed Android camera-specific overlay asset lookup and ported region-aware frames, cropped-to-photo frames, orientation-only overlays, tiled blends, and stable randomized frame selection. INS A, INS 70, Lonesome, McDonald’s, Lunar Rabbits, and 620 B all completed emulator captures; Lonesome intentionally keeps the safe simplified layout path.
+- Fixed gallery preset Save metadata: the processed file, camera name, thumbnail, and `filterFilename` now update together while the original sidecar remains unchanged. Runtime re-edit/Save kept the gallery count stable and survived reload with the new preset selected.
+- Android debug builds now use `com.konocam.app.debug`, so device tests can coexist with the release app without replacing its signature or data.
+- Verification now includes seven connected Android tests, full web checks, Android lint/debug assembly, portrait/landscape special-camera captures, gallery re-edit/Save, rapid burst, background capture, and screen-off capture.
+- Final signed APK: `dist/android/KONO-CAM.apk`, 76 MB, SHA-256 `b323e240fdd23a6edaaa04d389ae7a5efb7193c50ee089f0da6683e454e2b168`.
+- No GitHub/AltStore push was performed. Physical Unihertz Jelly Star and mainstream-phone validation is still required before calling the Android port release-proven.
+
+### 2026-08-02 14:17 CEST - Android Photo Reliability And Signed Release
+
+- Kept Android strictly still-photo only: GIF/video and Spektrafilm remain excluded, while iOS/web behavior is unchanged.
+- Fixed lifecycle shutter reliability so a background/lock request waits for an accepted still capture instead of stopping CameraX mid-shot.
+- Added a native memory-class photo-size budget: low-memory devices process at a bounded maximum side while higher-memory phones retain larger output.
+- Added six device tests covering gallery file lifecycle, invalid/moving record exclusion, EXIF rotation, front-camera mirroring, LUT application, and memory-size mapping.
+- Added Java 21-pinned Android build/test commands and a repeatable signed APK build. The private update key and credentials are ignored by Git and must be backed up together.
+- Removed CameraX View's unused transitive CameraX Video/Media3 runtime; the final Android dependency graph and APK contain no video or Spektrafilm payload.
+- Verified the signed release can cold-launch and capture/store photos at 480x854, 720x1280, and 1080x1920 emulator sizes. Full web checks, Android lint/debug build, and all six native tests pass.
+- Output: `dist/android/KONO-CAM.apk` (signed, APK Signature Scheme v2). No GitHub/AltStore push was performed.
+- Remaining proof: physical Unihertz Jelly Star and one mainstream Android phone should repeat flash, both landscape directions, front mirroring, rapid shutter, background-during-capture, memory, and long-session checks.
+
+### 2026-08-02 14:00 CEST - Android Photo-Only Stabilization
+
+- Scope: Android is currently still-photo only. GIF/video controls and dependencies are disabled on Android, and Spektrafilm/Spektra is replaced by a disabled shim with no profile/LUT data; iOS/web behavior is preserved.
+- Added/verified CameraX rear/front capture, flash requests, crop/zoom persistence, orientation-aware JPEGs, bounded rapid shutter handling, native OpenGL ES 2 LUT/effect processing, NOMO overlays, app-private processed/original/thumbnail records, and MediaStore export to `Pictures/KONO CAM`.
+- Added/verified background gallery preload, horizontal landscape cards, full photo viewer, original-sidecar preset drafts, explicit Save/export with local preview replacement, and local multi-delete that does not remove MediaStore copies.
+- Fixed native gallery totals after local deletion and made Android native listing count only valid photo records, ignoring old moving-media records and missing files.
+- Verification: web checks, Android unit checks, lint, debug APK build, and Jelly-sized emulator smoke tests passed. Physical Unihertz Jelly Star orientation/flash/mirroring/performance testing remains required.
+- Scope note: no GitHub, AltStore, or release push was performed.
+
+### 2026-07-11 03:21 CEST - Stability, Gallery, And Native Capture Hardening
+
+- Native camera operations now share one queue-owned state machine, preventing still, GIF, video, switch, and stop operations from racing each other.
+- Camera switches are transactional: the web path acquires and starts the replacement stream before stopping the old one, while native input replacement rolls back if configuration fails.
+- Native stop requests received during capture are queued and resolved after capture processing, rather than being rejected and leaving JS/native camera state out of sync after backgrounding.
+- Filtered video capture is bounded by duration, frame count, and encoded-input bytes; it uses real capture timestamps, processes/appends one decoded frame at a time instead of retaining a full `CGImage` array, and removes temporary files on success or failure.
+- Rapid shutter capture now has explicit count/byte backpressure before haptics. Gallery-storage failures retain captures in the queue and retry instead of silently dropping the job.
+- Gallery metadata now merges native and IndexedDB records instead of hiding legacy/fallback records whenever any native item exists.
+- Native gallery identity now preserves complete UUIDs. Delete/reprocess resolves the metadata record first, and native deletion reports success only when related processed/original/thumbnail/metadata files are actually gone.
+- Thumbnail load failure is non-destructive: the card retries the full image and then shows `Preview unavailable`; it never deletes the photo merely because a thumbnail failed to decode.
+- Gallery preset rendering is serialized and token-guarded, preventing stale rapid preset changes from replacing the latest preview. Preset editing is disabled for GIFs/videos rather than flattening them to JPEG.
+- Gallery swipe handling now has one pointer-event owner. Transition-end renders also re-check active capture state before replacing the grid.
+- Mobile Gallery is a fixed, viewport-sized scroll owner. The incorrect equal-row virtualizer was disabled for the variable-height masonry grid; experimental Infinite mode now keeps loaded cards instead of silently trimming them.
+- Viewer object URLs are tracked/revoked, and the viewer can scroll on short/landscape screens instead of clipping actions.
+- Browser camera autostart no longer triggers a permission prompt without a confirmed browser grant. Native Capacitor camera startup behavior is unchanged.
+- Capacitor was updated from 8.3.1 to 8.4.1, Node 22+ is declared, all npm audit findings were resolved, and the browser title is now `KONO CAM`.
+- AltStore GitHub publishing now requires a clean worktree whose HEAD matches GitHub `main`, and rebuilds the IPA by default; each guard has an explicit emergency override.
+- GitHub Actions now runs the Node 22 install, all web/stability checks, and production dependency audit on pushes and pull requests.
+- Verification: 85 web/source invariants pass, `npm audit --omit=dev` reports zero vulnerabilities, browser checks pass at 390x844 and 844x390 with no console errors, and the unsigned generic iOS Debug build succeeds with Capacitor 8.4.1.
+- Scope note: no GitHub push or AltStore release was performed. Physical-device camera, Photos, GIF, and video behavior still requires an iPhone smoke test.
 
 ### 2026-06-02 17:35 CEST - Gallery Viewer And GIF Layout Fixes
 
@@ -806,6 +1135,15 @@ Current blocker: macOS denies Codex access to the iCloud Obsidian folder with `O
 
 ## Implemented
 
+### 2026-08-07 - Android Cloud Queue And macOS Companion
+
+- Android can now queue each local still photo as an S3 package containing its immutable original, developed image, thumbnail, and editable recipe.
+- Upload never runs in shooting mode. WorkManager is enabled only in Gallery/background, streams files without loading all full-resolution images into memory, and pauses safely if camera mode returns.
+- Cloud credentials are configurable from Android Advanced Settings; secrets and temporary session tokens are protected by Android Keystore.
+- Added a native monochrome SwiftUI Mac companion with a thumbnail-first oldest-to-newest library, local cache/import, KONO styles and overlays, optical softness, manual Lightroom-style adjustments, Enhance, crop/rotate, zoom/pan, full-resolution export, and non-destructive cloud saves.
+- Shared package schema is documented in `docs/KONO_CLOUD_FORMAT.md`. Spektrafilm is deliberately excluded.
+- Final local artifacts are `dist/android/KONO-CAM.apk` and `dist/macos/KONO CAM.app`. The cloud transport awaits real AWS credentials for end-to-end testing.
+
 - NOMO camera/filter catalog imported into the web app.
 - Camera overlays imported and mapped, including QuickSnap, Random Cam, BNW, Pink Translucent, Green Translucent, and #FR2/Kodak M35.
 - Minimal Mode setting added: a persisted settings toggle that applies the Minimal Mode camera overlay to all camera presets while enabled. The Minimal overlay asset has a transparent viewfinder cutout generated from the white viewfinder area, and its camera-mode hit areas are remapped from the latest source overlay layout.
@@ -871,7 +1209,7 @@ Current blocker: macOS denies Codex access to the iCloud Obsidian folder with `O
 - Rainbow camera remains JS CPU.
 - Rainbow remains excluded from native final stack until a native Rainbow pass is implemented; removing that guard now would produce incorrect Rainbow output.
 - Some legacy gallery behavior still reads IndexedDB records, but new native-capable saves prefer Swift file-backed gallery items.
-- Some older gallery records can point to native files that no longer exist after rebuild/reinstall/cache cleanup; the UI now removes those stale records when the image load fails.
+- Some older gallery records can point to native files that no longer exist after rebuild/reinstall/cache cleanup; image-load failure is now non-destructive and surfaces `Preview unavailable` for diagnosis.
 - Gallery cards now render 480px thumbnail blobs instead of full-size blobs/files. Full-size gallery images are loaded only when an item is opened or saved.
 - Base64/dataUrl bridge traffic still exists for older fallback paths and selected-gallery save paths.
 - WebGL renderer still exists for desktop/import, previews, and fallback exports.
@@ -910,3 +1248,181 @@ Current blocker: macOS denies Codex access to the iCloud Obsidian folder with `O
 - `node -e "JSON.parse(require('fs').readFileSync('web/nomo-cameras/cameras.json','utf8')); console.log('cameras.json ok')"`
 - `npm run ios:copy`
 - `xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build`
+
+### 2026-08-10 - Jelly Red-Button Duplicate Capture Guard
+
+- Android now consumes the complete volume-down/camera/programmable-key gesture, including key-up and repeats, so Jelly's system shortcut cannot receive the remainder of an already-handled shutter press.
+- Added a native shutter gate that collapses the Jelly programmable key event and its matching `MainActivity` launch intent into one capture request.
+- Genuine rapid presses remain independent; only same-press cross-source signals and implausibly fast duplicate driver/intent events are rejected.
+- Hardware shutter debug output now includes `deduplicated` and `shutter-deduplicated` records for physical-device diagnosis.
+
+### 2026-08-13 - Android Capture Feedback, ZSL, And Level Haptics
+
+- Android CameraX now requests zero-shutter-lag capture. Supported devices use CameraX's recent-frame ring buffer; unsupported devices and flash captures fall back automatically to minimum-latency capture.
+- JPEG quality remains 96 and the durable pending-capture journal still commits before CameraX capture begins.
+- Android still shots no longer play the delayed request-time two-pulse haptic. CameraX's successful JPEG callback now produces one heavy haptic and a 110 ms black pulse inside the live viewfinder, below the camera PNG overlay.
+- Native diagnostics report `nativePhotoCaptured`, `photo-captured`, capture milliseconds, and whether the camera reports ZSL support.
+- Android level haptics now normalize gravity, reject face-up/flat positions, smooth sensor noise, use separate enter/exit thresholds, require stable alignment, and recognize the nearest portrait or landscape horizon axis.
+- Level confirmation is a distinct crisp double pulse; shutter confirmation remains one heavy pulse.
+- Enabled Android core-library desugaring so cloud-sync `java.time` calls remain valid on the declared Android 7/minSdk 24 floor and full lint can enforce that compatibility.
+
+### 2026-08-13 - Android Exposure-Timed Viewfinder Blackout
+
+- Moved the native black viewfinder pulse from CameraX `onImageSaved()` to `onCaptureStarted()` so visual shutter feedback tracks the physical capture starting instead of JPEG encoding and disk completion.
+- The heavy shutter haptic now fires from the same UI-thread exposure callback as the black pulse, keeping the visual and tactile signals synchronized. JPEG-save completion remains a silent diagnostic and durability checkpoint.
+
+### 2026-08-13 - Jelly Red Button Long Press
+
+- Foreground `KEYCODE_CAMERA` and `KEYCODE_PROG_RED` gestures now forward native key-down and key-up/cancel phases to the web shutter controller instead of taking a still immediately on key-down.
+- Android Tasker/Jelly launches targeting the main activity now open the camera without firing the shutter. Foreground hardware key gestures still capture, while the dedicated `KONO CAM Quick Shot` launcher remains the explicit cold-launch capture path.
+- Android's haptic level guide now emits light repeating ticks only near a level horizon, with cadence accelerating continuously from about 560 ms at the edge of the active zone to about 105 ms at dead level. Portrait and landscape holding orientations are both supported.
+- Android Jelly/Tasker red-button launches are now lifecycle-aware: opening or returning to KONO CAM does not capture, while pressing the same assigned button when the camera activity is already foregrounded requests one still. Direct foreground key down/up gestures retain long-press behavior.
+- Jelly/Tasker launch-intent shutter gating now uses actual CameraX plus JS-listener readiness rather than activity resume state, because Jelly briefly cycles the activity lifecycle for each programmable-button launch. Launch debug events now expose `quickShotAlias`, `cameraReady`, and `captureRequested` separately.
+- Android level-guide lifecycle now tracks requested state separately from sensor registration. Activity pauses still unregister the accelerometer, but resume automatically registers it again when the guide was requested, fixing horizon haptics stopping after the first Tasker/Jelly red-button photo.
+- Android filtered video now requests real `1280x720` RGBA frames from an on-demand CameraX `ImageAnalysis` stream instead of screenshotting the low-resolution `PreviewView`. The target is now 24 FPS at up to 1280px with a higher AVC bitrate floor, while preserving the selected LUT, manual effects, and overlays.
+- Android filtered-video cadence now uses an exact constant-24-FPS presentation timeline and efficiently repeats the last processed YUV frame when a heavy effect misses a deadline, instead of writing irregular completion timestamps. Static effect assets are decoded once and reused for the recording. Metrics distinguish encoded `frameCount` from genuinely processed `uniqueFrameCount`.
+- Android background mode is now explicitly idle: activity pause immediately unregisters the level sensor and cancels cloud work, then unbinds CameraX after a cancellable 500 ms debounce so Jelly/Tasker red-button lifecycle bounces do not break the shutter. Web visibility/pagehide always stop the native camera and block hidden gallery or capture-asset preloads. S3 upload is gallery-only. A sensor-exposed durable photo may finish saving before shutdown to avoid data loss.
+- A short red-button tap takes one still on release. Holding for the same 520 ms threshold as the on-screen shutter invokes the configured GIF, video, or temporary-focus action; releasing held video stops recording.
+- Volume-down remains an immediate still shutter. Launcher-only programmable-button intents remain single shots because Android does not include hold/release timing in an activity launch intent.
+
+### 2026-08-14 - Mac Gallery, Albums, Cloud Deletion, And Android Upload Repair
+
+- Replaced the Mac companion's permanent three-column editor with a gallery-first black interface: compact album rail, adaptive photo grid, newest photos at the bottom, and a centered immersive viewer occupying 70% of the window.
+- Photo opening uses a scale/fade centerpiece transition. Previous/next buttons and arrow keys use directional animated transitions; zoom, pan, rotation, crop, export, phone-style filters, manual edits, and Enhance remain available.
+- Added persistent local albums with right-click create/add/remove actions and drag reordering. Albums can link to a local folder; sync writes current developed files in album order as dynamic `001-camera-id.jpg` names and removes only files generated by the previous KONO album sync.
+- Mac cloud deletion uploads `_deleted/<photo-id>.json` before deleting the manifest, recipe, thumbnail, developed image, and original. The local cache and album references are removed only after the tombstone exists.
+- Android checks cloud deletion tombstones before queued upload and historical backfill, and keeps a durable local suppression marker after observing one. Deleted Mac photos therefore cannot be reintroduced by a later phone edit.
+- Repaired `IOException: Cloud source file is missing`: each Android queue item now refreshes from current gallery metadata, falls back to the developed JPEG when an optional original/thumbnail is absent, and abandons unrecoverable deleted records instead of blocking every later upload.
+- The Mac app is rebuilt, ad-hoc signed, and refreshed at `/Applications/KONO CAM.app` and `~/Desktop/KONO CAM.app`.
+- The Mac gallery now pre-downloads every `developed.jpg` with four bounded concurrent transfers and displays cache progress. It does not pre-download `original.jpg`.
+- Opening, navigating, exporting an unchanged photo, rotating, and cropping use the developed cache. Camera-style/structural edits fetch the original on demand; concurrent viewer/prefetch requests share one in-flight S3 task per object key.
+- Rebuilt signed Android artifact with cloud queue recovery: `dist/android/KONO-CAM.apk`, SHA-256 `45cf45b99a25750266d51ffb5631458cfcbed9809f4d281ba016d797c634d6d0`.
+
+### 2026-08-18 - McDonald's Photo Frame Removal
+
+- McDonald's keeps its LUT, grain, vignette, prism, tilt, and manual effects, but its opaque `mcdonald-photo.png` frame is no longer composited into developed photos.
+- The exclusion is consistent across Android native processing, iOS native processing, and the web fallback. Lunar Rabbits continues using its separate frame behavior.
+
+### 2026-08-18 - Android In-App Back Navigation
+
+- Android's system Back button is now always consumed by `MainActivity` and forwarded to the web shell instead of finishing the activity and opening the launcher.
+- Back closes the topmost app state in order: photo viewer, gallery multi-select, camera/favorites drawer, expanded Advanced Settings, Settings, then Gallery. The camera screen is the protected root.
+- Settings remembers whether it was opened from Camera or Gallery so Back returns to the actual previous screen.
+- The gallery preset dropdown now lists starred cameras first. Favorites and non-favorites each retain their relative order from the main camera list.
+
+### 2026-08-18 - Android Black-Screen Startup Recovery
+
+- Fixed stale JS/native camera state after Android's background CameraX teardown: native resume now reports whether CameraX is actually active, and JS resets/restarts a camera it previously believed was still running.
+- Cancelled CameraX starts are no longer accepted as ready. Native camera startup has a six-second watchdog and two bounded retries.
+- The custom startup cover has a four-second fail-open timeout, so renderer/catalog/camera failures cannot leave the app permanently hidden behind a black screen.
+
+### 2026-09-04 - Android Photo-First Performance Hardening
+
+- Temporarily removed Video mode from the long-press setting. Existing saved Video selections migrate to Focus mode, and the Android native bridge rejects stale video-start requests so the expensive frame-by-frame developer cannot run accidentally.
+- Camera startup no longer waits for cloud-sync status and no longer starts gallery preloading before CameraX binding. Gallery thumbnails begin during an idle window after native camera readiness; cloud status follows later or loads immediately when Settings opens.
+- Pending durable-capture recovery no longer starts during native plugin construction. It waits until CameraX is ready, then allows a 2.5-second quiet period and yields again if a new photo is being captured.
+- Reduced gallery CameraX warm retention from 3.2 seconds to 1.2 seconds. This retains quick swipe-back behavior while reducing camera/GPU contention during gallery use.
+# 2026-09-05: Android targeted audit fixes
+
+Implemented save-race protection, edited-recipe replacement, immutable capture zoom metadata, foreground/yielding orphan recovery, preview-stream readiness with timeout, deferred capture-time gallery preload, batched debug persistence, visible status toasts, and revision-safe cloud acknowledgement. Release version 1.0.1 (2); video stays disabled and photo quality settings are unchanged. See `docs/ANDROID_FIXES_2026-09-05.md` for verification and explicitly remaining audit work. No remote publication.
+# 2026-09-05: Keep awake during gallery uploads
+
+Android release 1.0.2 (3): the WebView requests screen-on only while the foreground gallery has an active cloud upload. Native upload-state preference changes update this immediately, without JS polling or a background wake lock. Upload completion/failure, disabling sync, leaving gallery, pausing, and destruction release the request. Manual screen locking is not prevented. No remote publication.
+# 2026-09-05: Remove global announcements
+
+Release 1.0.3 (4) removes the global status toast, its live region, timer, and styles entirely at user request. Debug logging and existing settings status remain; gallery upload progress is unchanged. No GitHub publication.
+# 2026-09-05: Mac companion rendering and editor
+
+Mac-only fixes: preserve phone output dimensions as optional captureWidth/captureHeight recipe fields; normalize originals before effects, and apply desktop rotation/crop after the stack. Use encoded-RGB processing with explicit sRGB previews, matching Android arithmetic rather than switching to approximate developed-image color deltas. Correct frame affine composition and flipped texture translations; match Android's fallback dust/leak selection lists. Preserve crop sizing across texture edits and fix fractional crop rounding. Added focused up/down camera cycling and a persistent toggleable bottom filmstrip that loads thumbnails only. Cancel stale preview work on selection changes. Swift tests cover crop geometry, encoded exposure, grain blending, and legacy recipes. Full per-camera device pixel parity is not claimed; missing or stale source recipes cannot recover unknown original settings. APK unchanged.
+
+# 2026-09-08: Import into Android gallery
+
+Added a multi-photo importer to Settings. Each selected image is processed with the camera preset currently selected in shooting mode and stored in the app gallery with its untouched original sidecar. Imported images support the existing gallery preset preview/edit/save workflow. Importing does not automatically export another copy to Android MediaStore.
+
+# 2026-09-08: Optional Single Use Lab developer
+
+Added an off-by-default, persisted Settings checkbox for an alternative Single Use Lab Pro 400H developer. The Android route uses a measured 32-cube generated by the local Single Use Lab/Spektrafilm engine and native low-fi lens, glare, halation, falloff, scan, and density-aware grain stages. Capture jobs snapshot the toggle at shutter time. See `docs/SINGLE_USE_LAB_ANDROID.md` for fidelity boundaries, regeneration, and licensing notes. No remote publication.
+
+# 2026-09-18: Remove square grain lattice
+
+Replaced the darkroom's one-disk-per-square-cell grain sampler with fine pixel noise plus a rotated, quintic-interpolated correlated component. The former regular disk centers could reveal a repeating grid at stronger grain settings. GPU and CPU implementations share the same formula; tone/exposure-dependent strength remains intact. This affects newly processed photos, not existing developed JPEGs. Added statistical lattice/seed regression coverage.
+
+# 2026-09-18: Android RAW import
+
+Settings importer now recognizes common camera RAW extensions even when the file provider supplies a generic MIME type. AndroidLibRaw 2.0.7 develops actual sensor data with camera white balance and full-size demosaic, producing an 8-bit sRGB lossless PNG editing source before the selected KONO preset is applied. Later preset changes use that unfiltered PNG source. The original sensor RAW is not retained in app storage; the UI explicitly asks users to keep it separately. Limits are 64 MB and 32 MP, with sequential processing and native resource cleanup. Format/camera support depends on the pinned LibRaw decoder. Release 1.0.4-film-beta.4 (7). No remote publication.
+
+# 2026-09-20: Android shutter and startup responsiveness
+
+Native CameraX provider initialization begins while the WebView loads; Android skips web shader compilation and overlay-image decoding during camera startup. Catalog fetch and AES key import run concurrently. LUT capture payloads and web overlay loads reuse cached work. The native bridge now emits a per-request `nativePhotoDurable` event only after CameraX wrote the full-resolution original and its processing recipe was fsynced. JS releases the shutter on that event while the existing native processing executor continues developing and saving the photo. It tracks up to six developing requests, retains native completion/recovery behavior, guards against an older completion clearing a newer capture, and removes the old 120 ms delay between queued Android shots. Gallery navigation waits for already accepted queued shots to be captured. Photo dimensions, CameraX capture mode, JPEG quality, focus, and effects remain unchanged. New native metrics include preparation, request-to-exposure, durable, and processing queue time. Release 1.0.5-film-beta.5 (8); local build only.
+
+# 2026-10-01: Automated Android performance audit
+
+Added isolated debug-only instrumentation for internal real-camera capture, preset rendering, zoom/focus/flash/B&W/overlay modes, queued bursts, gallery transitions, and background/resume. Both device suites passed: 30 temporary photos, no production data clear or Photos/cloud/gallery writes. Automated ADB sampling captures CPU, PSS, graphics/driver memory, thermal status, and available per-UID GPU work counters. Results and no-quality-loss optimization priorities are in `docs/ANDROID_PERFORMANCE_2026-10-01.md`. Findings: normalization dominates warmed processing (54%); flash acquisition is multi-second; capture-run PSS peaked at 550 MiB; cold gallery return showed a 153 ms rAF gap. Phone was already severely thermally throttled, so results are not a cooled release baseline. No production behavior/quality changes or publication.
+# 2026-10-03 - Beta 20: prepared updates and optional camera cloud transfers
+
+- Android downloads and verifies the latest APK before offering installation. Installer uses the cached APK; prompts appear in Gallery only, avoiding shutter interruption.
+- Advanced Settings adds persisted Sync while using camera (default on; Save cloud settings commits it). Gallery sync remains available with this preference off.
+- Background/screen-off paths explicitly pause cloud work and disconnect active GET, HEAD and PUT requests. Late web callbacks cannot override native paused state.
+- Fixed cloud-mode setter returning no Promise, which broke lifecycle `.catch` callers. Cloud polling now also runs on the shooting page without rebuilding hidden gallery contents.
+- AWS transport baseline on Mac, six 2 MiB files: uploads 10.118s / 6.870s / 4.864s at concurrency 1/2/4; downloads 7.194s / 2.861s / 2.889s. Checksums verified, temporary objects removed. These are not phone timings; transfer concurrency itself remains unchanged in this release.
+- Android unit tests, JS syntax, and signed release build passed. Installed on JELLYS0000060902; Package Manager confirms beta.20 / code 23. No FATAL EXCEPTION or TypeError in the inspected post-launch log window. Archived APK, release manifest and transport baseline in iCloud. Future-version prefetch still needs an end-to-end check with the next genuine release.
+# 2026-10-03 - Beta 21 sideways photo strip
+
+- Landscape Gallery uses one full-height, zero-gap photo strip regardless of portrait column setting; original image aspect ratios retained.
+- All gallery thumbnails lose decorative borders/rounded corners. Landscape title/control rail scrolls away to the left rather than staying fixed over photos.
+- Downward landscape pulls return to shooting; leftward pulls do so only when starting on the title rail at the start of the gallery. Ordinary horizontal photo scrolling remains native. Cancelled touches never commit a camera return; selection/control gestures are excluded.
+# 2026-10-03 - Beta 23 UI rollback
+
+- User rejected Beta 22 redesign. Restored web app, HTML, CSS and settings sync exactly from archived Beta 21 release; reversed native coded-shell geometry changes.
+- Original PNG overlay, old viewfinder and previous borderless single-strip landscape gallery restored. No photo data, processing settings or cloud configuration cleared.
+- Release version increases to code 26/Beta 23 solely to install rollback over Beta 22. Beta 22 notes below are historical and no longer describe the current UI.
+
+# 2026-10-03 - Beta 22 instrument UI redesign (reverted)
+
+- Replaced default camera PNG shell with responsive HTML/CSS controls, retaining shutter/facing/flash/zoom handlers and familiar positions. Legacy camera overlay toggle restores old PNG rendering and is persisted/synced.
+- CameraX reports preview aspect; coded viewfinder uses that portrait ratio and FIT_CENTER instead of arbitrary PNG aperture/FILL_CENTER. Native preview, exposure feedback and processing unchanged.
+- Monochrome UI surfaces, stronger headings, larger pill controls, accent primary actions; settings rows wrap on small screens. No remote fonts or framework.
+- Sideways Gallery has minimum 18px edge/inter-photo spacing and center snap points, including first/last centering room and title-rail start snap. Existing gesture rules retained.
+- JS syntax, 32 camera/gallery invariants, landscape gesture/pagination tests, settings-sync tests, Android unit tests and signed release build passed. Inspected actual Jelly shell, Settings and sideways Gallery; verified Legacy restores PNG, then restored coded preference. Full design analysis: docs/UI_REDESIGN_ANALYSIS.md.
+# Beta 24: Gallery-only refinements
+
+Restored the requested sideways gallery breathing room (18px gaps and edge padding), smooth center snapping, and end spacing so the first/last photos can center. Keeps the single borderless strip, existing edge gestures and offscreen title rail. Camera overlay and all previous UI styling stay unchanged. Reduced-motion users retain instant scrolling. Gesture/pagination tests pass; check:web still reports existing iOS long-press bridge invariant failures.
+# Beta 25: Interrupted cloud transfer recovery
+
+Intentional connection cancellation is tracked separately from network failures, including SocketException on disconnect. Pauses reset the scheduling cooldown; resumed workers clear stale errors immediately. Network failures retry with a 10-second linear backoff. Live transfer progress takes precedence over previous error text; a pending retry is no longer labeled as a permanent pause.
+# Beta 26: Single-column aspect ratio fix
+
+Corrected the stale three-column sizing calculation to one column. Single-column cards use natural aspect-ratio rows rather than masonry spans, preventing clipped photo containers. Sideways mode always reports one row/column for sizing helpers. Two-column masonry remains unchanged.
+# Beta 27: Synced photos in system gallery
+
+Cloud downloads export developed JPEGs to Pictures/KONO CAM. Existing unchanged cloud records from the last 48 hours are exported on subsequent sync scans; cutoff is frozen at first launch. Per-photo/revision receipts and deterministic MediaStore names avoid duplicate exports across retries. Photos originating on this device are skipped when device metadata is available. Originals remain private editing sidecars. No Photos deletion API is introduced.
+
+# Beta 45: Full-screen viewfinder tap capture
+
+Valid short pointer releases now request capture directly, avoiding Android pointerleave suppressing the later click. Pointer-generated clicks are ignored to prevent duplicate captures; keyboard activation remains supported. Long-press switching and swipe movement guards remain unchanged. Viewfinder interaction tests and signed release build passed. Installed over the existing app without clearing data; user confirmed the tap works. APK archived under iCloud Codex/By Type/Apps/KONO CAM. No further gallery transition changes or AWS publication in this pass.
+# 2026-10-07 - Cameras Browser Beta 56
+
+Replaced camera drawers with a four-card continuous browser; added synced 0-3
+ratings and isolated cached developed samples. Original-source sample selection
+uses a special Gallery mode with temporary non-saving long-press previews.
+Orientation-aware navigation and two-axis native preview offsets are integrated.
+See `docs/CAMERAS_BROWSER.md` for interfaces, cache format and verification gaps.
+Signed local APK only; not published to AWS. Physical rotation and two-device
+sample sync remain unverified because no debug phone was connected.
+# 2026-10-07 - Flat Camera Shell Beta 57
+
+Removed the grip from the generated main shell. Completed per-camera film labels
+are connected by stable camera IDs. Added optional default-on native battery
+display with five code-drawn bands and a slow red blink at 10% or lower.
+Battery observation stops outside the foreground compact shooting screen.
+See `docs/FLAT_CAMERA_SHELL.md`. Includes the beta 56 Cameras redesign.
+Published to AWS at the user's request after signed build and targeted tests;
+real-phone verification remains pending. Further canister generation stopped.
+# 2026-10-07 - Preview Refinement Beta 58
+
+Cameras brightness and native scrolling refined; added isolated 30-minute photo
+style previews, portrait frame geometry, gallery touch-axis/rotation safeguards,
+cleaner gallery icons and charging battery animation. See
+`docs/PREVIEW_REFINEMENT.md` for interfaces and verification limits. Native/JS
+targeted checks pass; device testing is pending. AWS publication requested.
+Current agents completed and closed; future agent use requires an explicit ask.

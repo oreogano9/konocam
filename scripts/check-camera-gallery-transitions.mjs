@@ -18,7 +18,7 @@ const checks = [
   },
   {
     name: "warm gallery-to-camera return is transition guarded",
-    pattern: /function returnFromWarmGallery\(reason = "gallery-camera-open"\)[\s\S]*state\.cameraGalleryTransitioning = true;[\s\S]*state\.cameraGalleryOpenStartedAt = startedAt;[\s\S]*state\.cameraGalleryTransitioning = false;/,
+    pattern: /function returnFromWarmGallery\(reason = "gallery-camera-open"\)[\s\S]*classList\.add\("gallery-camera-returning"\)[\s\S]*scheduleGalleryCameraReturnFinish\(state\.galleryCameraReturnToken, reason, startedAt\)/,
   },
   {
     name: "camera-to-gallery uses warm mode after slide",
@@ -102,7 +102,7 @@ const checks = [
   },
   {
     name: "level guide stops during warm gallery",
-    pattern: /state\.cameraActive && !state\.cameraGalleryDeferred && state\.levelGuideEnabled/,
+    pattern: /state\.cameraActive && !state\.cameraGalleryDeferred && !document\.hidden && \(state\.levelGuideEnabled \|\| visual\)/,
   },
   {
     name: "camera controls disable during warm gallery",

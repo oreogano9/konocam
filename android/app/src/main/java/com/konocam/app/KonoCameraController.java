@@ -6,6 +6,8 @@ import android.graphics.BitmapFactory;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorMatrix;
+import android.graphics.ColorMatrixColorFilter;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.Matrix;
@@ -21,6 +23,7 @@ import android.view.Surface;
 import android.view.OrientationEventListener;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.TextureView;
 import android.webkit.WebView;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -41,6 +44,8 @@ import androidx.camera.core.ImageAnalysis;
 import androidx.camera.core.ImageProxy;
 import androidx.camera.core.MeteringPoint;
 import androidx.camera.core.Preview;
+import androidx.camera.core.resolutionselector.ResolutionSelector;
+import androidx.camera.core.resolutionselector.ResolutionStrategy;
 import androidx.camera.lifecycle.ProcessCameraProvider;
 import androidx.camera.video.FallbackStrategy;
 import androidx.camera.video.FileOutputOptions;
@@ -107,6 +112,23 @@ final class KonoCameraController {
 
     private FrameLayout previewShell;
     private PreviewView previewView;
+    private boolean monochromePreview;
+    private boolean expandedPreview;
+    private boolean squarePreview;
+    private double previewAspect;
+
+    void setPreviewAspect(double aspect) {
+        previewAspect = Double.isFinite(aspect) && aspect > 0 ? aspect : 0;
+    }
+    private boolean visualLevelEnabled;
+    private KonoVisualLevelView visualLevelView;
+    private boolean highlightPriority;
+    private String exposurePriority = "normal";
+    private boolean photoProcessing;
+    private Bitmap meteringBitmap;
+    private final int[] meteringPixels = new int[KonoHighlightMetering.WIDTH * KonoHighlightMetering.HEIGHT];
+    private int lastMeteringCell = -2;
+    private final Runnable highlightMeteringTick = this::updateHighlightMetering;
     private View flashView;
     private View captureFeedbackView;
     private ImageView overlayView;
@@ -119,6 +141,10 @@ final class KonoCameraController {
     private boolean flashEnabled;
     private float cropFactor = 1f;
     private String facingMode = "environment";
+    private boolean highestQuality;
+    private boolean boundHighestQuality;
+
+    void setHighestQuality(boolean enabled) { highestQuality = enabled; }
     private JSObject previewRect;
     private JSObject shellRect;
     private String overlayPath;
@@ -131,6 +157,22 @@ final class KonoCameraController {
     private final Object analysisFrameLock = new Object();
     private FrameCallback pendingAnalysisFrame;
     private boolean analysisBinding;
+    private boolean sceneVisible=true;
+    void setSceneVisible(boolean visible) {
+        sceneVisible=visible;
+        activity.runOnUiThread(()->{if(previewShell!=null)previewShell.setAlpha(visible?1f:0f);});
+    }
+    private java.util.function.IntConsumer pageOrientationListener;
+
+    void setPageOrientationListener(java.util.function.IntConsumer listener) { pageOrientationListener = listener; }
+    int pageOrientationDegrees() {
+        return switch (captureRotation) {
+            case Surface.ROTATION_90 -> 90;
+            case Surface.ROTATION_180 -> 180;
+            case Surface.ROTATION_270 -> 270;
+            default -> 0;
+        };
+    }
 
     KonoCameraController(Activity activity, WebView webView) {
         this.activity = activity;
@@ -148,10 +190,13 @@ final class KonoCameraController {
                 else nextRotation = Surface.ROTATION_90;
                 if (nextRotation == captureRotation) return;
                 captureRotation = nextRotation;
+                if (pageOrientationListener != null) pageOrientationListener.accept(pageOrientationDegrees());
                 if (imageCapture != null) imageCapture.setTargetRotation(captureRotation);
-                if (videoCapture != null) videoCapture.setTargetRotation(captureRotation);
+                if (videoCapture != null && activeVideoRecording == null) videoCapture.setTargetRotation(captureRotation);
             }
         };
+        // Warm CameraX metadata while the UI loads; only bindToLifecycle opens the camera.
+        getProvider((provider, error) -> {});
     }
 
     void start(String requestedFacingMode, boolean flash, double crop, JSObject previewRect, JSObject shellRect, String overlayPath, StateCallback callback) {
@@ -169,6 +214,7 @@ final class KonoCameraController {
             ensurePreviewHost();
             updatePreviewGeometry(previewRect, shellRect, overlayPath);
             previewShell.setVisibility(View.VISIBLE);
+            previewShell.setAlpha(sceneVisible?1f:0f);
             Runnable openCamera = () -> getProvider((provider, error) -> {
                 if (!startRequested || generation != sessionGeneration) {
                     endAsyncTrace("KonoCameraReady", generation);
@@ -205,6 +251,7 @@ final class KonoCameraController {
             return;
         }
         if (previewView.getPreviewStreamState().getValue() == PreviewView.StreamState.STREAMING) {
+            scheduleHighlightMetering();
             previewShell.setContentDescription("KONO camera ready");
             endAsyncTrace("KonoCameraReady", generation);
             callback.complete(cameraState(), null);
@@ -280,17 +327,156 @@ final class KonoCameraController {
     }
 
     void setPreviewOffset(double y) {
+        setPreviewOffset(0,y);
+    }
+    void setPreviewOffset(double x,double y) {
         activity.runOnUiThread(() -> {
-            if (previewShell != null) previewShell.setTranslationY((float)y * density);
+            if (previewShell != null) {previewShell.setTranslationX((float)x*density);previewShell.setTranslationY((float)y * density);}
+        });
+    }
+
+    void setPreviewMonochrome(boolean enabled) {
+        activity.runOnUiThread(() -> {
+            monochromePreview = enabled;
+            applyPreviewMonochrome();
+        });
+    }
+
+    private void applyPreviewMonochrome() {
+        if (previewView == null) return;
+        if (!monochromePreview) {
+            previewView.setLayerType(View.LAYER_TYPE_NONE, null);
+            return;
+        }
+        // Compatible CameraX uses a TextureView; desaturate only its display layer.
+        ColorMatrix matrix = new ColorMatrix();
+        matrix.setSaturation(0f);
+        Paint paint = new Paint();
+        paint.setColorFilter(new ColorMatrixColorFilter(matrix));
+        previewView.setLayerType(View.LAYER_TYPE_HARDWARE, paint);
+    }
+
+    void setExpandedPreview(boolean enabled) {
+        activity.runOnUiThread(() -> {
+            expandedPreview = enabled;
+            updateVisualLevelVisibility();
+            if (previewShell != null) updatePreviewGeometry(previewRect, shellRect, overlayPath);
+        });
+    }
+
+    void setSquarePreview(boolean enabled) {
+        activity.runOnUiThread(() -> {
+            if (squarePreview == enabled) return;
+            squarePreview = enabled;
+            if (previewShell != null) updatePreviewGeometry(previewRect, shellRect, overlayPath);
         });
     }
 
     void setPhotoProcessing(boolean processing) {
         activity.runOnUiThread(() -> {
+            photoProcessing = processing;
             if (previewShell != null) {
                 previewShell.setContentDescription(processing ? "KONO photo processing" : "KONO camera ready");
             }
         });
+    }
+
+    void setVisualLevelEnabled(boolean enabled) {
+        activity.runOnUiThread(() -> {
+            visualLevelEnabled = enabled;
+            updateVisualLevelVisibility();
+        });
+    }
+
+    void updateVisualLevel(double orientation, double tilt, boolean red, boolean bubble, double bubbleX, double bubbleY) {
+        activity.runOnUiThread(() -> {
+            if (visualLevelView != null && expandedPreview && visualLevelEnabled) {
+                visualLevelView.update(orientation, tilt, red, bubble, bubbleX, bubbleY);
+            }
+        });
+    }
+
+    private void updateVisualLevelVisibility() {
+        if (visualLevelView != null) {
+            visualLevelView.setVisibility(expandedPreview && visualLevelEnabled ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    void setHighlightPriorityMetering(boolean enabled) {
+        setExposurePriority(enabled ? "highlight" : "normal");
+    }
+
+    void setExposurePriority(String mode) {
+        String requested = "shadow".equals(mode) || "highlight".equals(mode) ? mode : "normal";
+        activity.runOnUiThread(() -> {
+            if (exposurePriority.equals(requested)) return;
+            exposurePriority = requested;
+            highlightPriority = "highlight".equals(requested);
+            lastMeteringCell = -2;
+            applyHighlightExposureBias();
+            if (camera != null) camera.getCameraControl().cancelFocusAndMetering();
+            scheduleHighlightMetering();
+        });
+    }
+
+    private void applyHighlightExposureBias() {
+        if (camera == null) return;
+        var exposure = camera.getCameraInfo().getExposureState();
+        float step = exposure.getExposureCompensationStep().floatValue();
+        if (!exposure.isExposureCompensationSupported() || step <= 0f) return;
+        int index = "normal".equals(exposurePriority) ? 0 : Math.round((highlightPriority ? -0.7f : 0.7f) / step);
+        camera.getCameraControl().setExposureCompensationIndex(exposure.getExposureCompensationRange().clamp(index));
+    }
+
+    private void scheduleHighlightMetering() {
+        if (previewView == null) return;
+        previewView.removeCallbacks(highlightMeteringTick);
+        if (!"normal".equals(exposurePriority) && active && startRequested) previewView.postDelayed(highlightMeteringTick, 1000);
+    }
+
+    private void updateHighlightMetering() {
+        if ("normal".equals(exposurePriority) || !active || !startRequested || camera == null) return;
+        try {
+            TextureView texture = findPreviewTexture(previewView);
+            if (!photoProcessing && !customFocusLocked && activeVideoRecording == null
+                    && texture != null && texture.isAvailable()
+                    && previewView.getPreviewStreamState().getValue() == PreviewView.StreamState.STREAMING) {
+                if (meteringBitmap == null) meteringBitmap = Bitmap.createBitmap(
+                    KonoHighlightMetering.WIDTH, KonoHighlightMetering.HEIGHT, Bitmap.Config.ARGB_8888);
+                if (texture.getBitmap(meteringBitmap) != null) {
+                    meteringBitmap.getPixels(meteringPixels, 0, KonoHighlightMetering.WIDTH, 0, 0,
+                        KonoHighlightMetering.WIDTH, KonoHighlightMetering.HEIGHT);
+                    int cell = highlightPriority ? KonoHighlightMetering.brightestCell(meteringPixels) : KonoHighlightMetering.darkestCell(meteringPixels);
+                    if (cell != lastMeteringCell) {
+                        float x = cell < 0 ? 0.5f : KonoHighlightMetering.x(cell);
+                        float y = cell < 0 ? 0.5f : KonoHighlightMetering.y(cell);
+                        MeteringPoint point = previewView.getMeteringPointFactory().createPoint(
+                            x * previewView.getWidth(), y * previewView.getHeight(), 0.2f);
+                        FocusMeteringAction action = new FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AE)
+                            .disableAutoCancel().build();
+                        if (camera.getCameraInfo().isFocusMeteringSupported(action)) {
+                            camera.getCameraControl().startFocusAndMetering(action);
+                            lastMeteringCell = cell;
+                        }
+                    }
+                }
+            }
+        } catch (RuntimeException ignored) {
+            // Some devices cannot read back the preview; retain the protective EV bias.
+        } finally {
+            scheduleHighlightMetering();
+        }
+    }
+
+    private static TextureView findPreviewTexture(View view) {
+        if (view instanceof TextureView texture) return texture;
+        if (view instanceof ViewGroup group) {
+            for (int i = 0; i < group.getChildCount(); i++) {
+                TextureView texture = findPreviewTexture(group.getChildAt(i));
+                if (texture != null) return texture;
+            }
+        }
+        return null;
     }
 
     void setFlashOverlay(boolean tintVisible, boolean pulse) {
@@ -321,8 +507,13 @@ final class KonoCameraController {
 
     JSObject setFlashEnabled(boolean enabled) {
         flashEnabled = enabled;
-        if (imageCapture != null) imageCapture.setFlashMode(enabled ? ImageCapture.FLASH_MODE_ON : ImageCapture.FLASH_MODE_OFF);
+        if (imageCapture != null) applyFlashMode(imageCapture, enabled);
         return cameraState();
+    }
+
+    static void applyFlashMode(ImageCapture capture, boolean enabled) {
+        int mode = enabled ? ImageCapture.FLASH_MODE_ON : ImageCapture.FLASH_MODE_OFF;
+        if (capture.getFlashMode() != mode) capture.setFlashMode(mode);
     }
 
     float setCropFactor(double factor) {
@@ -331,20 +522,55 @@ final class KonoCameraController {
         return cropFactor;
     }
 
-    void capture(File output, Runnable captureStartedFeedback, CaptureCallback callback) {
-        ImageCapture capture = imageCapture;
-        if (!active || capture == null) {
-            callback.complete(null, 0, new IllegalStateException("Camera is not ready"));
+    void capture(File output, java.util.function.LongConsumer captureStartedFeedback, CaptureCallback callback) {
+        capture(output,captureStartedFeedback,callback,false,"closest");
+    }
+
+    void capture(File output, java.util.function.LongConsumer captureStartedFeedback, CaptureCallback callback, boolean defocus, String distance) {
+        long startedAt = SystemClock.elapsedRealtime();
+        // Resolve the use case and submit on the same thread as lifecycle binding.
+        activity.runOnUiThread(() -> captureOnMain(output, captureStartedFeedback, callback, startedAt, defocus, distance));
+    }
+
+    private void captureOnMain(File output, java.util.function.LongConsumer captureStartedFeedback, CaptureCallback callback, long startedAt, boolean defocus, String distance) {
+        if (active && highestQuality != boundHighestQuality) {
+            try { bindStillUseCases(); }
+            catch (Exception error) {
+                callbackExecutor.execute(() -> callback.complete(null, SystemClock.elapsedRealtime() - startedAt, error));
+                return;
+            }
+        }
+        if (defocus) {
+            setFocusLock(distance, (focus,error) -> {
+                if(error != null || focus == null || !focus.optBoolean("customLensPositionSupported",false)) {
+                    resetFocus();
+                    callbackExecutor.execute(() -> callback.complete(null,SystemClock.elapsedRealtime()-startedAt,
+                        error != null ? error : new IllegalStateException("This camera cannot deliberately defocus its lens")));
+                    return;
+                }
+                previewView.postDelayed(() -> takePictureOnMain(output,captureStartedFeedback,callback,startedAt),100);
+            });
             return;
         }
-        long startedAt = SystemClock.elapsedRealtime();
-        capture.setTargetRotation(captureRotation);
-        capture.setFlashMode(flashEnabled ? ImageCapture.FLASH_MODE_ON : ImageCapture.FLASH_MODE_OFF);
+        takePictureOnMain(output,captureStartedFeedback,callback,startedAt);
+    }
+
+    private void takePictureOnMain(File output, java.util.function.LongConsumer captureStartedFeedback, CaptureCallback callback, long startedAt) {
+        ImageCapture capture = imageCapture;
+        if (!active || capture == null) {
+            callbackExecutor.execute(() -> callback.complete(null, SystemClock.elapsedRealtime() - startedAt,
+                new IllegalStateException("Camera is not ready")));
+            return;
+        }
+        if (capture.getTargetRotation() != captureRotation) capture.setTargetRotation(captureRotation);
+        applyFlashMode(capture, flashEnabled);
         ImageCapture.OutputFileOptions options = new ImageCapture.OutputFileOptions.Builder(output).build();
         capture.takePicture(options, cameraExecutor, new ImageCapture.OnImageSavedCallback() {
             @Override
             public void onCaptureStarted() {
-                pulseCaptureFeedback(captureStartedFeedback);
+                long capturedAt = System.currentTimeMillis();
+                if (captureStartedFeedback != null) captureStartedFeedback.accept(capturedAt);
+                pulseCaptureFeedback(null);
             }
 
             @Override
@@ -387,7 +613,14 @@ final class KonoCameraController {
         });
     }
 
-    void startVideoRecording(File output, StateCallback callback) {
+    private StateCallback pendingVideoStartCallback;
+    private long lastVideoStatusAt;
+    private java.util.function.Consumer<JSObject> videoStateListener;
+    void setVideoStateListener(java.util.function.Consumer<JSObject> listener) {videoStateListener=listener;}
+
+    // The bridge requests RECORD_AUDIO and only passes audio=true once it is granted.
+    @android.annotation.SuppressLint("MissingPermission")
+    void startVideoRecording(File output, boolean audio, StateCallback callback) {
         activity.runOnUiThread(() -> {
             if (!active || !startRequested || cameraProvider == null || activeVideoRecording != null) {
                 callback.complete(null, new IllegalStateException("Camera is not ready for video"));
@@ -395,18 +628,23 @@ final class KonoCameraController {
             }
             try {
                 cameraProvider.unbindAll();
-                preview = new Preview.Builder().setTargetRotation(PREVIEW_ROTATION).build();
+                preview = new Preview.Builder().setTargetRotation(PREVIEW_ROTATION)
+                    .setTargetAspectRatio(androidx.camera.core.AspectRatio.RATIO_16_9).build();
                 Recorder recorder = new Recorder.Builder()
-                    .setQualitySelector(QualitySelector.from(
-                        Quality.FHD,
-                        FallbackStrategy.lowerQualityOrHigherThan(Quality.HD)
+                    .setTargetVideoEncodingBitRate(16_000_000)
+                    .setQualitySelector(QualitySelector.fromOrderedList(
+                        java.util.List.of(Quality.FHD,Quality.HD,Quality.SD),
+                        FallbackStrategy.lowerQualityOrHigherThan(Quality.SD)
                     ))
                     .build();
-                videoCapture = VideoCapture.withOutput(recorder);
+                videoCapture = new VideoCapture.Builder<>(recorder)
+                    .setTargetFrameRate(new android.util.Range<>(30,30))
+                    .setMirrorMode(androidx.camera.core.MirrorMode.MIRROR_MODE_ON_FRONT_ONLY).build();
                 videoCapture.setTargetRotation(captureRotation);
                 preview.setSurfaceProvider(previewView.getSurfaceProvider());
                 camera = cameraProvider.bindToLifecycle((LifecycleOwner)activity, selector(), preview, videoCapture);
                 applyZoom();
+                if(camera.getCameraInfo().hasFlashUnit())camera.getCameraControl().enableTorch(flashEnabled);
 
                 activeVideoFile = output;
                 activeVideoStartedAt = SystemClock.elapsedRealtime();
@@ -414,19 +652,31 @@ final class KonoCameraController {
                 finalizedVideoDurationMs = 0;
                 finalizedVideoError = null;
                 videoFinalized = false;
+                lastVideoStatusAt=0;
                 FileOutputOptions options = new FileOutputOptions.Builder(output)
-                    .setDurationLimitMillis(KonoMovingCapture.MAX_VIDEO_DURATION_MS)
-                    .build();
-                activeVideoRecording = recorder.prepareRecording(activity, options)
-                    .start(callbackExecutor, this::handleVideoRecordEvent);
-                callback.complete(cameraState().put("recording", true).put("quality", "FHD"), null);
+                    .setFileSizeLimit(Math.max(1,output.getParentFile().getUsableSpace()-128L*1024*1024)).build();
+                androidx.camera.video.PendingRecording pending=recorder.prepareRecording(activity,options);
+                if(audio)pending=pending.withAudioEnabled();
+                pendingVideoStartCallback=callback;
+                activeVideoRecording=pending.start(androidx.core.content.ContextCompat.getMainExecutor(activity),this::handleVideoRecordEvent);
             } catch (Exception error) {
                 activeVideoRecording = null;
+                pendingVideoStartCallback = null;
                 activeVideoFile = null;
                 videoCapture = null;
                 try { bindStillUseCases(); } catch (Exception ignored) { }
                 callback.complete(null, error);
             }
+        });
+    }
+
+    void pauseVideoRecording(boolean paused, StateCallback callback) {
+        activity.runOnUiThread(()->{
+            if(activeVideoRecording==null){callback.complete(null,new IllegalStateException("No recording"));return;}
+            try {
+                if(paused)activeVideoRecording.pause();else activeVideoRecording.resume();
+                callback.complete(new JSObject().put("requested",true),null);
+            }catch(Exception error){callback.complete(null,error);}
         });
     }
 
@@ -448,7 +698,22 @@ final class KonoCameraController {
     }
 
     private void handleVideoRecordEvent(VideoRecordEvent event) {
+        if(event instanceof VideoRecordEvent.Start && pendingVideoStartCallback!=null) {
+            StateCallback callback=pendingVideoStartCallback;pendingVideoStartCallback=null;
+            callback.complete(cameraState().put("recording",true).put("quality","FHD"),null);
+        }
+        if(event instanceof VideoRecordEvent.Status && SystemClock.elapsedRealtime()-lastVideoStatusAt<250)return;
+        lastVideoStatusAt=SystemClock.elapsedRealtime();
+        if(videoStateListener!=null && !(event instanceof VideoRecordEvent.Finalize)) {
+            String state=event instanceof VideoRecordEvent.Start?"recording":event instanceof VideoRecordEvent.Pause?"paused":event instanceof VideoRecordEvent.Resume?"recording":"status";
+            videoStateListener.accept(new JSObject().put("state",state)
+                .put("durationMs",event.getRecordingStats().getRecordedDurationNanos()/1_000_000L));
+        }
         if (!(event instanceof VideoRecordEvent.Finalize finalized)) return;
+        if(pendingVideoStartCallback!=null) {
+            StateCallback callback=pendingVideoStartCallback;pendingVideoStartCallback=null;
+            callback.complete(null,new IllegalStateException("Recording could not start: "+finalized.getError()));
+        }
         activeVideoRecording = null;
         finalizedVideoDurationMs = Math.max(
             0,
@@ -457,12 +722,14 @@ final class KonoCameraController {
         if (finalizedVideoDurationMs == 0) {
             finalizedVideoDurationMs = Math.max(0, SystemClock.elapsedRealtime() - activeVideoStartedAt);
         }
-        finalizedVideoError = finalized.hasError()
+        finalizedVideoError = finalized.hasError() && finalized.getError()!=VideoRecordEvent.Finalize.ERROR_FILE_SIZE_LIMIT_REACHED
+            && finalized.getError()!=VideoRecordEvent.Finalize.ERROR_DURATION_LIMIT_REACHED
             ? new IllegalStateException("Native video recording failed with code " + finalized.getError())
             : null;
         videoFinalized = true;
         activity.runOnUiThread(() -> {
             videoCapture = null;
+            if(camera!=null && camera.getCameraInfo().hasFlashUnit())camera.getCameraControl().enableTorch(false);
             if (active && startRequested) {
                 try {
                     bindStillUseCases();
@@ -471,6 +738,7 @@ final class KonoCameraController {
                 }
             }
             deliverFinalizedVideo();
+            if(videoStateListener!=null)videoStateListener.accept(new JSObject().put("state","finalized"));
         });
     }
 
@@ -488,6 +756,15 @@ final class KonoCameraController {
 
     String captureOrientation() {
         return captureRotation == Surface.ROTATION_90 || captureRotation == Surface.ROTATION_270 ? "landscape" : "portrait";
+    }
+
+    int galleryEntryOrientation() {
+        return switch (captureRotation) {
+            case Surface.ROTATION_90 -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE;
+            case Surface.ROTATION_270 -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE;
+            case Surface.ROTATION_180 -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT;
+            default -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT;
+        };
     }
 
     @OptIn(markerClass = ExperimentalCamera2Interop.class)
@@ -544,6 +821,8 @@ final class KonoCameraController {
                 customFocusLocked = false;
             }
             camera.getCameraControl().cancelFocusAndMetering();
+            lastMeteringCell = -2;
+            scheduleHighlightMetering();
         });
     }
 
@@ -572,14 +851,25 @@ final class KonoCameraController {
             callback.complete(cameraProvider, null);
             return;
         }
-        if (providerFuture == null) providerFuture = ProcessCameraProvider.getInstance(activity);
-        providerFuture.addListener(() -> {
+        try {
+            if (providerFuture == null) providerFuture = ProcessCameraProvider.getInstance(activity.getApplicationContext());
+        } catch (RuntimeException error) {
+            callback.complete(null, error);
+            return;
+        }
+        ListenableFuture<ProcessCameraProvider> future = providerFuture;
+        future.addListener(() -> {
+            ProcessCameraProvider provider;
             try {
-                cameraProvider = providerFuture.get();
-                callback.complete(cameraProvider, null);
+                provider = future.get();
             } catch (Exception error) {
+                // A failed speculative warmup must not poison a later explicit start.
+                if (providerFuture == future) providerFuture = null;
                 callback.complete(null, error);
+                return;
             }
+            cameraProvider = provider;
+            callback.complete(provider, null);
         }, ContextCompat.getMainExecutor(activity));
     }
 
@@ -588,17 +878,23 @@ final class KonoCameraController {
         if (cameraProvider == null) throw new IllegalStateException("Camera provider is unavailable");
         cameraProvider.unbindAll();
         preview = new Preview.Builder().setTargetRotation(PREVIEW_ROTATION).build();
-        imageCapture = new ImageCapture.Builder()
-            .setCaptureMode(ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG)
-            .setJpegQuality(96)
+        ImageCapture.Builder captureBuilder = new ImageCapture.Builder()
+            .setCaptureMode(highestQuality ? ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY : ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG)
+            .setJpegQuality(highestQuality ? 100 : 96)
             .setTargetRotation(captureRotation)
-            .setFlashMode(flashEnabled ? ImageCapture.FLASH_MODE_ON : ImageCapture.FLASH_MODE_OFF)
-            .build();
+            .setFlashMode(flashEnabled ? ImageCapture.FLASH_MODE_ON : ImageCapture.FLASH_MODE_OFF);
+        if (highestQuality) captureBuilder.setResolutionSelector(new ResolutionSelector.Builder()
+            .setAllowedResolutionMode(ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE)
+            .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY).build());
+        imageCapture = captureBuilder.build();
         imageAnalysis = null;
         analysisBinding = false;
         preview.setSurfaceProvider(previewView.getSurfaceProvider());
         camera = cameraProvider.bindToLifecycle((LifecycleOwner)activity, selector(), preview, imageCapture);
+        boundHighestQuality = highestQuality;
         applyZoom();
+        lastMeteringCell = -2;
+        applyHighlightExposureBias();
     }
 
     private void bindAnalysisUseCase() {
@@ -668,6 +964,8 @@ final class KonoCameraController {
     }
 
     private void unbindCameraUseCases() {
+        if (previewView != null) previewView.removeCallbacks(highlightMeteringTick);
+        if (meteringBitmap != null) { meteringBitmap.recycle(); meteringBitmap = null; }
         if (activeVideoRecording != null) {
             activeVideoRecording.stop();
             activeVideoRecording = null;
@@ -694,6 +992,7 @@ final class KonoCameraController {
         if (camera == null) return;
         Float max = camera.getCameraInfo().getZoomState().getValue() == null ? null : camera.getCameraInfo().getZoomState().getValue().getMaxZoomRatio();
         camera.getCameraControl().setZoomRatio(Math.min(cropFactor, max == null ? cropFactor : max));
+        lastMeteringCell = -2;
     }
 
     private CameraSelector selector() {
@@ -715,6 +1014,7 @@ final class KonoCameraController {
         previewView.setImplementationMode(PreviewView.ImplementationMode.COMPATIBLE);
         previewView.setScaleType(PreviewView.ScaleType.FILL_CENTER);
         previewView.setBackgroundColor(Color.BLACK);
+        applyPreviewMonochrome();
         previewShell.addView(previewView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         flashView = new View(activity);
@@ -735,6 +1035,10 @@ final class KonoCameraController {
         cornerMaskView = new CameraCornerMaskView(activity);
         previewShell.addView(cornerMaskView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
+        visualLevelView = new KonoVisualLevelView(activity);
+        previewShell.addView(visualLevelView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        updateVisualLevelVisibility();
+
         CoordinatorLayout.LayoutParams params = new CoordinatorLayout.LayoutParams(1, 1);
         parent.addView(previewShell, 0, params);
         webView.setBackgroundColor(Color.TRANSPARENT);
@@ -751,6 +1055,22 @@ final class KonoCameraController {
             shell = new Rect(0, 0, webView.getWidth(), webView.getHeight());
         }
         CoordinatorLayout.LayoutParams shellParams = new CoordinatorLayout.LayoutParams(Math.max(1, shell.width), Math.max(1, shell.height));
+        if (expandedPreview) {
+            shell = new Rect(0, 0, webView.getWidth(), webView.getHeight());
+            preview = new Rect(0, 0, shell.width, shell.height);
+            if (squarePreview) {
+                int side = Math.min(shell.width, shell.height);
+                preview = new Rect((shell.width-side)/2, (shell.height-side)/2, side, side);
+            } else if (previewAspect > 0) {
+                int width = Math.min(shell.width, (int)Math.round(shell.height * previewAspect));
+                int height = (int)Math.round(width / previewAspect);
+                preview = new Rect((shell.width-width)/2, (shell.height-height)/2, width, height);
+            }
+            shellParams = new CoordinatorLayout.LayoutParams(shell.width, shell.height);
+        }
+        previewView.setScaleType(expandedPreview && !squarePreview && previewAspect == 0 ? PreviewView.ScaleType.FIT_CENTER : PreviewView.ScaleType.FILL_CENTER);
+        overlayView.setVisibility(expandedPreview ? View.GONE : View.VISIBLE);
+        cornerMaskView.setVisibility(expandedPreview ? View.GONE : View.VISIBLE);
         shellParams.leftMargin = shell.x;
         shellParams.topMargin = shell.y;
         previewShell.setLayoutParams(shellParams);
@@ -842,7 +1162,8 @@ final class KonoCameraController {
             .put("width", resolution == null ? 3000 : resolution.getWidth())
             .put("height", resolution == null ? 4000 : resolution.getHeight())
             .put("memoryClassMb", memoryClassMb)
-            .put("photoMaxSide", photoMaxSideForMemoryClass(memoryClassMb));
+            .put("highestQuality", highestQuality)
+            .put("photoMaxSide", highestQuality ? 4032 : photoMaxSideForMemoryClass(memoryClassMb));
     }
 
     private int memoryClassMb() {

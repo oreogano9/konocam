@@ -1,5 +1,181 @@
+import './bundledSettings.js';
+import {setupGithubUpdates} from './githubUpdates.js';
+import {KODAK_FUNSAVER_PROFILES, FUNSAVER_RECIPE, FUNSAVER_FLASH_RECIPE} from './kodakFunsaver.js';
+import { startSettingsSync } from "./settingsSync.js";
+import {
+  GALLERY_DISPLAY_LIMIT_VALUES,
+  RANDOM_CAMERA_FILENAME,
+  THEME_VALUES,
+  SHUTTER_LONG_PRESS_ACTION_VALUES,
+  GIF_DURATION_VALUES,
+  FOCUS_DISTANCE_VALUES,
+  readStoredCameraPermission,
+  writeStoredCameraPermission,
+  readStoredSelectedCamera,
+  writeStoredSelectedCamera,
+  readStoredFavoriteCameras,
+  readStoredGalleryTwoColumn,
+  writeStoredGalleryTwoColumn,
+  readStoredGalleryDisplayLimit,
+  writeStoredGalleryDisplayLimit,
+  readStoredTheme,
+  writeStoredTheme,
+  normalizeAccentColor,
+  readStoredAccentColor,
+  writeStoredAccentColor,
+  readStoredHalfSizeSave,
+  writeStoredHalfSizeSave,
+  readStoredHighestQuality,
+  writeStoredHighestQuality,
+  readStoredFocusSoftness,
+  readStoredVideoGrain, writeStoredVideoGrain,
+  writeStoredFocusSoftness,
+  readStoredMinimalMode,
+  writeStoredMinimalMode,
+  readStoredLevelGuide,
+  writeStoredLevelGuide,
+  readStoredFocalLabel,
+  readStoredMonochromePreview,
+  readStoredGalleryRotation,
+  readStoredVisualLevel,
+  readStoredVisualLevelClick,
+  readStoredHighlightPriority,
+  readStoredExposurePriority, writeStoredExposurePriority,
+  readStoredZoom70, writeStoredZoom70,
+  readStoredDefocusEachShot, writeStoredDefocusEachShot,
+  readStoredDarkGrain, writeStoredDarkGrain,
+  readStoredHighQualityZoom, writeStoredHighQualityZoom,
+  readStoredZoomHaptics,
+  readStoredSingleUseLab,
+  writeStoredSingleUseLab,
+  writeStoredFocalLabel,
+  readStoredShutterLongPressAction,
+  writeStoredShutterLongPressAction,
+  readStoredGifDuration,
+  writeStoredGifDuration,
+  readStoredGifBoomerang,
+  writeStoredGifBoomerang,
+  readStoredFocusDistance,
+  writeStoredFocusDistance,
+  readStoredLevelZone,
+} from "./preferences.js";
+import {
+  vertexShaderSource, lookupFragmentShaderSource, effectsFragmentShaderSource,
+  blitFragmentShaderSource, createProgram, initializeGeometry,
+} from "./webRenderer.js";
+import { clampByte } from "./colorMath.js";
+import { RAINBOW_CONFIG, applyRainbowSoftLight, selectRainbowColorIndex } from "./rainbowColor.js";
+import { createCloudSettings } from "./cloudSettings.js";
+import { installGalleryRotationAnchor } from "./galleryRotationAnchor.js";
+let galleryRotationAnchor;
+import { adaptiveShellEnabled, startAdaptiveShell } from "./adaptiveShell.js";
+import { organizeSettings } from "./settingsPage.js";
+import { compareGalleryItems, galleryItemOffset } from "./galleryOrder.js";
+import { setupNearbySync } from "./nearbySync.js";
+import { buildFrameSetCatalog, withOverlayChoice } from "./overlayCatalog.js";
+import { createOverlayBrowser } from "./overlayBrowser.js";
+import {galleryFrameRecipe} from './galleryFrameRecipe.js';
+import {createSdCardBrowser} from './sdCardBrowser.js';
+import { createCameraBrowser } from "./cameraBrowser.js";
+import { createCameraSamples, readCameraRating, setCameraRating, hashSample, blobDataUrl, cameraSampleSize } from "./cameraSamples.js";
+import { createCameraNavigation } from "./cameraNavigation.js";
+import {createQuickCameraSettings,CAMERA_ZOOM_MODES,nextExposurePriority,captureQualityForZoom} from './quickCameraSettings.js';
+import {videoGestureAction,videoCameraSupported,createVideoIndicator} from './videoMode.js';
+import {createStylePreviewBrowser} from './stylePreviewBrowser.js';
+import {createGalleryHoldMenu} from './galleryHoldMenu.js';
+import {commitFilmShot,readFilmRoll} from './filmCounter.js';
+import {createDoubleExposure, exposureCamera, DOUBLE_EXPOSURE_CAMERA} from './doubleExposure.js';
+// Never hold camera startup indefinitely for a native settings exchange.
+await Promise.race([startSettingsSync(), new Promise(resolve => window.setTimeout(resolve, 2000))]);
 import { EFFECT_CATALOG, EFFECT_DEFAULTS, EFFECT_GROUPS, VISIBLE_EFFECTS } from "./effectCatalog.js";
-import { applySpektraGrainToRgba, loadSpektraProfile, SPEKTRA_GRAIN_EFFECT } from "./spektraGrain.js";
+
+
+let overlayBrowser;
+let galleryFrameBrowser;
+let galleryFrameSelection='stock';
+let sdCardBrowser;
+let selectedOverlayId;
+let frameSetCatalogSource;
+let frameSetCatalog;
+let cameraBrowser;
+let cameraSamples;
+let cameraNavigation;
+let quickCameraSettings;
+let videoIndicator;
+let stylePreviewBrowser;
+let styleBrowserOrientationActive = false;
+let galleryHoldMenu;
+let cameraPageAngle = 0;
+let doubleExposure;
+let cameraSamplePicker = null;
+let cameraSamplePickerReturning = false;
+let pickerRenderToken = 0;
+const pickerPreviewUrls = new Map();
+const galleryPreviewStylesButton=document.querySelector('#galleryPreviewStylesButton');
+
+function getFrameSets() {
+  if (frameSetCatalogSource !== state.filters) {
+    frameSetCatalogSource = state.filters;
+    frameSetCatalog = buildFrameSetCatalog(state.filters);
+  }
+  return frameSetCatalog;
+}
+try { selectedOverlayId = localStorage.getItem('kono-photo-overlay') ?? 'stock'; }
+catch { selectedOverlayId = 'stock'; }
+
+function selectedStackFilter(filter, overlayId = selectedOverlayId) {
+  if (!filter || overlayId === 'stock') return filter;
+  const choice = overlayId === 'none' ? null
+    : getFrameSets().find(entry => entry.variantIds.includes(overlayId) && entry.universalReady);
+  return withOverlayChoice(filter, choice);
+}
+
+function openPhotoOverlayBrowser() {
+  quickCameraSettings?.close();
+  if (!overlayBrowser) overlayBrowser = createOverlayBrowser({
+    catalog: getFrameSets(), assetsRoot: CAMERA_ASSETS_ROOT,
+    getSelection: () => selectedOverlayId,
+    onVisibility:() => syncScreenBrightness(),
+    async onSelect(id) {
+      if (state.cameraCaptureInProgress || !window.konoSettingsSyncCanApply()) return false;
+      const previous = selectedOverlayId;
+      selectedOverlayId = id;
+      state.cameraOverlayCache.clear();
+      try {
+        await ensureCameraOverlayImages(lookSelect.value);
+        localStorage.setItem('kono-photo-overlay', id);
+      } catch (error) { selectedOverlayId = previous;state.cameraOverlayCache.clear();throw error; }
+      return true;
+    },
+  });
+  const display=window.innerWidth>window.innerHeight ? (screen.orientation?.angle||90) : (screen.orientation?.angle||0);
+  overlayBrowser.setOrientation?.((cameraPageAngle-display+360)%360);
+  overlayBrowser.open();syncScreenBrightness();
+}
+
+function openGalleryFrames() {
+  const item=state.selectedGalleryItem;
+  if(!item || item.processing || isGalleryVideoItem(item) || isGalleryGifItem(item))return;
+  const recipe=state.galleryPresetDraft?.editRecipe||item.editRecipe;
+  galleryFrameSelection=recipe?.nativeStack?.filter?.universalOverlay||'stock';
+  if(!galleryFrameBrowser)galleryFrameBrowser=createOverlayBrowser({
+    catalog:getFrameSets(),assetsRoot:CAMERA_ASSETS_ROOT,
+    getSelection:()=>galleryFrameSelection,
+    async onSelect(id) {
+      const target=state.selectedGalleryItem;
+      if(!target || state.galleryPresetProcessing || state.gallerySaveInProgress)return false;
+      const current=state.galleryPresetDraft?.editRecipe||target.editRecipe;
+      const filename=current?.filterFilename||target.filterFilename;
+      if(!state.filterMap.has(filename))throw new Error('The original camera recipe is unavailable.');
+      const applied=await applyGalleryPresetToSelectedItem(filename,{frameId:id});
+      if(applied && state.selectedGalleryItem===target){galleryFrameSelection=id;galleryFrameBrowser.close();}
+      return applied;
+    },
+  });
+  const display=screen.orientation?.angle||0;
+  galleryFrameBrowser.setOrientation((cameraPageAngle-display+360)%360);
+  galleryFrameBrowser.open();
+}
 
 const canvas = document.querySelector("#processedCanvas");
 const workspace = document.querySelector(".image-workspace");
@@ -13,24 +189,19 @@ const cameraFocalLabel = document.querySelector("#cameraFocalLabel");
 const cameraFlash = document.querySelector("#cameraFlash");
 const cameraFlashTint = document.querySelector("#cameraFlashTint");
 const selfieScreenFlash = document.querySelector("#selfieScreenFlash");
-const cameraDeviceOverlay = document.querySelector("#cameraDeviceOverlay");
 const cameraFlashToggleButton = document.querySelector("#cameraFlashToggleButton");
 const cameraFacingToggleButton = document.querySelector("#cameraFacingToggleButton");
 const cameraCropToggleButton = document.querySelector("#cameraCropToggleButton");
 const cameraPresetLabel = document.querySelector("#cameraPresetLabel");
 const cameraLookSelect = document.querySelector("#cameraLookSelect");
-const cameraListDrawer = document.querySelector("#cameraListDrawer");
-const cameraList = document.querySelector("#cameraList");
-const favoriteCameraDrawer = document.querySelector("#favoriteCameraDrawer");
-const favoriteCameraGrid = document.querySelector("#favoriteCameraGrid");
 const fileInput = document.querySelector("#fileInput");
 const lookSelect = document.querySelector("#lookSelect");
 const intensitySlider = document.querySelector("#intensitySlider");
 const intensityValue = document.querySelector("#intensityValue");
 const effectsRoot = document.querySelector("#effectsRoot");
-const importedEffectsRoot = document.querySelector("#importedEffectsRoot");
 const copySettingsButton = document.querySelector("#copySettingsButton");
 const cloudSyncEnabledToggle = document.querySelector("#cloudSyncEnabledToggle");
+const cloudSyncCameraToggle = document.querySelector("#cloudSyncCameraToggle");
 const cloudSyncBucketInput = document.querySelector("#cloudSyncBucketInput");
 const cloudSyncRegionInput = document.querySelector("#cloudSyncRegionInput");
 const cloudSyncPrefixInput = document.querySelector("#cloudSyncPrefixInput");
@@ -63,12 +234,25 @@ const gallerySelectionDeleteButton = document.querySelector("#gallerySelectionDe
 const galleryTwoColumnToggle = document.querySelector("#galleryTwoColumnToggle");
 const galleryDisplayLimitSelect = document.querySelector("#galleryDisplayLimitSelect");
 const galleryDisplayLimitWarning = document.querySelector("#galleryDisplayLimitWarning");
+const galleryImportButton = document.querySelector("#galleryImportButton");
+const galleryImportInput = document.querySelector("#galleryImportInput");
+const galleryImportStatus = document.querySelector("#galleryImportStatus");
 const themeSelect = document.querySelector("#themeSelect");
 const accentSwatches = document.querySelector("#accentSwatches");
 const accentColorInput = document.querySelector("#accentColorInput");
 const halfSizeSaveToggle = document.querySelector("#halfSizeSaveToggle");
+setupGithubUpdates().catch(console.error);
+const highestQualityToggle = document.querySelector("#highestQualityToggle");
+const highQualityZoomToggle = document.querySelector("#highQualityZoomToggle");
+const focusSoftnessToggle = document.querySelector("#focusSoftnessToggle");
 const minimalModeToggle = document.querySelector("#minimalModeToggle");
 const levelGuideToggle = document.querySelector("#levelGuideToggle");
+const visualLevelToggle = document.querySelector("#visualLevelToggle");
+const visualLevelClickToggle = document.querySelector("#visualLevelClickToggle");
+const visualLevelClickSetting = document.querySelector("#visualLevelClickSetting");
+const visualLevelGuide = document.querySelector("#visualLevelGuide");
+let levelGuideConfig = '';
+let visualLevelListener;
 const shutterLongPressActionSelect = document.querySelector("#shutterLongPressActionSelect");
 const gifLongPressSettings = document.querySelector("#gifLongPressSettings");
 const gifDurationSelect = document.querySelector("#gifDurationSelect");
@@ -76,6 +260,11 @@ const gifBoomerangToggle = document.querySelector("#gifBoomerangToggle");
 const focusLongPressSettings = document.querySelector("#focusLongPressSettings");
 const focusDistanceSelect = document.querySelector("#focusDistanceSelect");
 const focalLabelToggle = document.querySelector("#focalLabelToggle");
+const monochromePreviewToggle = document.querySelector("#monochromePreviewToggle");
+const exposurePrioritySelect = document.querySelector("#exposurePrioritySelect");
+const galleryRotationToggle = document.querySelector("#galleryRotationToggle");
+const zoomHapticsToggle = document.querySelector("#zoomHapticsToggle");
+const singleUseLabToggle = document.querySelector("#singleUseLabToggle");
 const levelZoneSelect = document.querySelector("#levelZoneSelect");
 const refreshDebugButton = document.querySelector("#refreshDebugButton");
 const copyDebugButton = document.querySelector("#copyDebugButton");
@@ -92,8 +281,8 @@ const toggleEditsButton = document.querySelector("#toggleEditsButton");
 const downloadButton = document.querySelector("#downloadButton");
 const statusMessage = document.querySelector("#statusMessage");
 
-const gl = canvas.getContext("webgl2", { preserveDrawingBuffer: true });
-if (gl) {
+let gl = null;
+{
   canvas.addEventListener("webglcontextlost", (event) => {
     event.preventDefault();
     state.webglContextLost = true;
@@ -124,27 +313,10 @@ const LUT_PIXEL_BYTES = LUT_WIDTH * LUT_HEIGHT * 3;
 const CAMERA_CATALOG_PATH = "./nomo-cameras/cameras.json";
 const CAMERA_ASSETS_ROOT = "./nomo-cameras";
 const OVERLAYS_ROOT = "./nomo/overlays";
-const SPEKTRA_PROFILE_PATH = "./spektrafilm/profiles/kodak_gold_200.json";
 const MOBILE_MEDIA_QUERY = window.matchMedia("(max-width: 900px)");
 const GALLERY_DB_NAME = "analoguecam-gallery";
 const GALLERY_DB_VERSION = 1;
 const GALLERY_STORE_NAME = "shots";
-const CAMERA_PERMISSION_STORAGE_KEY = "analoguecam-camera-permission";
-const SELECTED_CAMERA_STORAGE_KEY = "analoguecam-selected-camera";
-const FAVORITE_CAMERAS_STORAGE_KEY = "analoguecam-favorite-cameras";
-const GALLERY_TWO_COLUMN_STORAGE_KEY = "analoguecam-gallery-two-column";
-const GALLERY_DISPLAY_LIMIT_STORAGE_KEY = "analoguecam-gallery-display-limit";
-const THEME_STORAGE_KEY = "analoguecam-theme";
-const ACCENT_COLOR_STORAGE_KEY = "analoguecam-accent-color";
-const HALF_SIZE_SAVE_STORAGE_KEY = "analoguecam-half-size-save";
-const MINIMAL_MODE_STORAGE_KEY = "analoguecam-minimal-mode";
-const LEVEL_GUIDE_STORAGE_KEY = "analoguecam-level-guide";
-const LEVEL_ZONE_STORAGE_KEY = "analoguecam-level-zone";
-const FOCAL_LABEL_STORAGE_KEY = "analoguecam-focal-label";
-const SHUTTER_LONG_PRESS_ACTION_STORAGE_KEY = "analoguecam-shutter-long-press-action";
-const GIF_DURATION_STORAGE_KEY = "analoguecam-gif-duration";
-const GIF_BOOMERANG_STORAGE_KEY = "analoguecam-gif-boomerang";
-const FOCUS_DISTANCE_STORAGE_KEY = "analoguecam-focus-distance";
 const DEBUG_HISTORY_STORAGE_KEY = "analoguecam-debug-history";
 let debugPersistTimer = null;
 const CAMERA_PERMISSION_GRANTED = "granted";
@@ -154,7 +326,6 @@ const STILL_IMAGE_MAX_SIDE = 2200;
 const MOBILE_SAVE_MAX_SIDE = 4032;
 const HEAVY_CAMERA_SAVE_MAX_SIDE = 1200;
 const GALLERY_RENDER_BATCH_SIZE = 30;
-const GALLERY_DISPLAY_LIMIT_VALUES = new Set(["default", "double", "quad", "infinite"]);
 const GALLERY_VIRTUAL_MIN_ITEMS = 90;
 const GALLERY_VIRTUAL_OVERSCAN_ROWS = 4;
 const GALLERY_THUMBNAIL_ASPECT_RATIO = 0.72;
@@ -184,18 +355,13 @@ const NATIVE_CAMERA_PREVIEW_MODE = true;
 const USE_WEB_FILTERED_CAMERA_PREVIEW = false;
 const CAMERA_PREVIEW_MIN_FRAME_INTERVAL_MS = 66;
 const CAMERA_PREVIEW_SAVE_MIN_FRAME_INTERVAL_MS = 220;
-const RANDOM_CAMERA_FILENAME = "__random-camera__";
 const MAX_PENDING_SHUTTER_CAPTURES = 9;
 const MAX_CAMERA_SAVE_QUEUE_ITEMS = 6;
 const MAX_CAMERA_SAVE_QUEUE_BYTES = 96 * 1024 * 1024;
 const CAMERA_SAVE_PROCESS_DELAY_MS = 120;
 const CAMERA_SAVE_RETRY_DELAY_MS = 900;
 const MAX_CAMERA_SAVE_RETRIES = 3;
-const CAMERA_CROP_MODES = [
-  { label: "28", factor: 1 },
-  { label: "35", factor: 35 / 28 },
-  { label: "50", factor: 50 / 28 },
-];
+const CAMERA_CROP_MODES = CAMERA_ZOOM_MODES;
 const CAMERA_EFFECT_DEFAULT_OVERRIDES = {
   "camera-4": {
     nomoGrain: 10,
@@ -204,12 +370,7 @@ const CAMERA_EFFECT_DEFAULT_OVERRIDES = {
 };
 const DEFAULT_NOMO_GRAIN_VALUE = 10;
 const LEVEL_ZONE_VALUES = new Set(["precise", "normal", "wide"]);
-const THEME_VALUES = new Set(["system", "light", "dark"]);
-const SHUTTER_LONG_PRESS_ACTION_VALUES = new Set(["gif", "focus"]);
-const GIF_DURATION_VALUES = new Set(["0.5", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"]);
-const FOCUS_DISTANCE_VALUES = new Set(["closest", "far"]);
 const THEME_MEDIA_QUERY = window.matchMedia?.("(prefers-color-scheme: dark)");
-const DEFAULT_ACCENT_COLOR = "#c28538";
 const ACCENT_SWATCH_VALUES = new Set(["#c28538", "#d56642", "#7f9a76", "#6f92a8", "#b66f8d"]);
 const JPEG_EXPORT_QUALITY = 0.98;
 const SHUTTER_LONG_PRESS_MS = 520;
@@ -228,20 +389,6 @@ const COLOR_MATRIX = new Float32Array([
 const RAINBOW_CAMERA_ID = 26;
 const NATIVE_FINAL_STACK_OVERLAY_EFFECT_IDS = new Set(["nomoGrain", "dust", "lightLeak", "vignette"]);
 const NATIVE_FINAL_STACK_CAMERA_FILTER_TYPES = new Set(["frame", "blend", "water"]);
-const CAMERA_OVERLAY_SOURCES = {
-  quicksnap: "./assets/camera-overlays/fujifilm-quicksnap-rotated-overlay.png",
-  random: "./assets/camera-overlays/randocam-rotated-overlay.png",
-  bnw: "./assets/camera-overlays/konak-bnw-rotated-overlay.png",
-  pinkTranslucent: "./assets/camera-overlays/seethrough-pink-rotated-overlay.png",
-  greenTranslucent: "./assets/camera-overlays/seethrough-green-rotated-overlay.png",
-  kodakM35: "./assets/camera-overlays/kodak-m35-rotated-overlay.png",
-  minimal: "./assets/camera-overlays/minimal-mode-rotated-overlay.png",
-};
-const CAMERA_OVERLAY_BY_FILENAME = {
-  "camera-53": "pinkTranslucent",
-  "camera-23": "greenTranslucent",
-  "camera-35": "kodakM35",
-};
 const CAMERA_OVERLAY_FEEDBACK = {
   enabled: false,
   shutterPress: true,
@@ -249,20 +396,7 @@ const CAMERA_OVERLAY_FEEDBACK = {
   flashActiveBrightness: true,
   facingToggleSlide: true,
 };
-const RAINBOW_CONFIG = {
-  random: "2",
-  tilt1: 2,
-  tilt2: 8,
-  colors: [
-    { key: "red", hex: "#cd2d20", rgb: [0xcd / 255, 0x2d / 255, 0x20 / 255] },
-    { key: "yellow", hex: "#fabd24", rgb: [0xfa / 255, 0xbd / 255, 0x24 / 255] },
-    { key: "pink", hex: "#ae276e", rgb: [0xae / 255, 0x27 / 255, 0x6e / 255] },
-    { key: "green", hex: "#328a3b", rgb: [0x32 / 255, 0x8a / 255, 0x3b / 255] },
-    { key: "orange", hex: "#ea851a", rgb: [0xea / 255, 0x85 / 255, 0x1a / 255] },
-    { key: "blue", hex: "#0376b4", rgb: [0x03 / 255, 0x76 / 255, 0xb4 / 255] },
-    { key: "purple", hex: "#7f1f74", rgb: [0x7f / 255, 0x1f / 255, 0x74 / 255] },
-  ],
-};
+// The original classifier palette is distinct from the configurable output tint.
 
 const NOMO_OVERLAY_PATHS = {
   nomoGrain: "grains_iso_400_jpg_50.jpg",
@@ -295,6 +429,7 @@ const state = {
   selectedFilterFilename: "",
   lutByteCache: new Map(),
   lutBytePromises: new Map(),
+  lutBase64Cache: new Map(),
   aesKey: null,
   geometry: null,
   beforeHoldActive: false,
@@ -318,11 +453,19 @@ const state = {
   cameraCaptureInProgress: false,
   gifCaptureInProgress: false,
   videoCaptureInProgress: false,
+  videoMode: false,
+  videoPaused: false,
+  videoCommandPending: false,
+  videoDurationMs: 0,
+  videoAudio: true,
+  videoError: '',
+  videoGrainEnabled: readStoredVideoGrain(),
   videoNativeRecordingActive: false,
   videoCaptureStartPromise: null,
   videoCaptureStopPromise: null,
   videoCaptureStopPending: false,
   cameraPendingCaptureCount: 0,
+  cameraAcquisitionSequence: 0,
   cameraPendingDrainScheduled: false,
   randomCameraEnabled: false,
   favoriteCameraFilenames: readStoredFavoriteCameras(),
@@ -331,9 +474,31 @@ const state = {
   theme: readStoredTheme(),
   accentColor: readStoredAccentColor(),
   halfSizeSave: readStoredHalfSizeSave(),
+  highestQuality: readStoredHighestQuality(),
+  highQualityZoom:readStoredHighQualityZoom(),
+  focusSoftnessEnabled: readStoredFocusSoftness(),
   minimalMode: readStoredMinimalMode(),
   levelGuideEnabled: readStoredLevelGuide(),
+  visualLevelEnabled: readStoredVisualLevel(),
+  visualLevelClickEnabled: readStoredVisualLevelClick(),
   focalLabelEnabled: readStoredFocalLabel(),
+  monochromePreviewEnabled: readStoredMonochromePreview(),
+  highlightPriorityEnabled: readStoredHighlightPriority(),
+  exposurePriority:readStoredExposurePriority(),
+  zoom70Enabled:readStoredZoom70(),
+  defocusEachShot:readStoredDefocusEachShot(),
+  darkGrainEnabled:readStoredDarkGrain(),
+  galleryRotationEnabled: readStoredGalleryRotation(),
+  viewfinderExpanded: false,
+  viewfinderExpandedPreferred: false,
+  galleryOrientationRequested: false,
+  cameraOrientationSettling: false,
+  cameraOrientationSettleToken: 0,
+  hardwareReturnGesture: false,
+  nativeGalleryOrientation: null,
+  zoomHapticsEnabled: readStoredZoomHaptics(),
+  zoomHapticsGeneration: 0,
+  singleUseLabEnabled: readStoredSingleUseLab(),
   shutterLongPressAction: readStoredShutterLongPressAction(),
   gifDuration: readStoredGifDuration(),
   gifBoomerang: readStoredGifBoomerang(),
@@ -370,7 +535,6 @@ const state = {
   galleryThumbnailActiveImages: new Set(),
   galleryItems: [],
   galleryObjectUrls: [],
-  favoriteCameraObjectUrls: [],
   galleryDirty: false,
   galleryRenderedCount: 0,
   galleryHiddenRenderScheduled: false,
@@ -392,9 +556,11 @@ const state = {
   nativeGalleryLoading: false,
   nativeGalleryTotal: 0,
   legacyGalleryLoaded: false,
-  nativeSpektraPendingListenerReady: false,
   nativePhotoSaveListenerReady: false,
   nativePhotoCapturedListenerReady: false,
+  nativePhotoExposureListenerReady: false,
+  nativePhotoDurableListenerPromise: null,
+  nativePhotoDevelopments: new Map(),
   nativePhotoRecoveryListenerReady: false,
   nativeAppResumeListenerReady: false,
   nativeHardwareShutterDebugListenerReady: false,
@@ -430,6 +596,7 @@ const state = {
   overlayImageCache: new Map(),
   overlayImagePromises: new Map(),
   cameraOverlayCache: new Map(),
+  cameraOverlayPromises: new Map(),
   currentCameraOverlayImages: null,
   overlaySelections: {
     grain: 0,
@@ -441,17 +608,6 @@ const state = {
   debug: readStoredDebugHistory(),
   effects: cloneEffectDefaults(),
   effectInputs: new Map(),
-  importedEffects: {
-    spektraGrain: {
-      enabled: SPEKTRA_GRAIN_EFFECT.defaultEnabled,
-      preset: SPEKTRA_GRAIN_EFFECT.defaultPreset,
-      mode: SPEKTRA_GRAIN_EFFECT.defaultMode,
-    },
-  },
-  spektraProfile: null,
-  spektraProfilePromise: null,
-  spektraRenderTimer: 0,
-  importedEffectInputs: new Map(),
   canvasView: {
     zoom: 1,
     panX: 0,
@@ -490,7 +646,6 @@ const state = {
   galleryCameraReturnWaitingLogged: false,
   galleryCameraReturnRevealStarted: false,
   galleryCameraReturnRevealAt: 0,
-  cameraListSelectionKey: "",
   cameraListOpen: false,
   favoriteCameraDrawerOpen: false,
   gallerySwipe: {
@@ -510,173 +665,22 @@ const state = {
 const defaults = {
   intensity: 100,
 };
-const CAMERA_DEFAULT_EFFECT_IDS = new Set(["nomoGrain", "dust", "vignette", "lightLeak"]);
+const CAMERA_DEFAULT_EFFECT_IDS = new Set(["nomoGrain", "dust", "vignette", "lightLeak", "disposableSoftness"]);
 const BNW_CAMERA_NAMES = new Set(["135 GR", "120 SG", "BOOTH", "135 M3", "ROMA", "Pen", "135 A", "620 B"]);
 
-const vertexShaderSource = `#version 300 es
-in vec2 a_position;
-in vec2 a_texCoord;
-out highp vec2 v_texCoord;
-
-void main() {
-  v_texCoord = a_texCoord;
-  gl_Position = vec4(a_position, 0.0, 1.0);
-}
-`;
-
-const lookupFragmentShaderSource = `#version 300 es
-precision highp float;
-
-uniform sampler2D u_image;
-uniform sampler2D u_lut;
-uniform float u_intensity;
-uniform float u_gridsize;
-uniform float u_texwidth;
-uniform float u_isBnW;
-uniform mat4 u_colorMatrix;
-
-in highp vec2 v_texCoord;
-out vec4 outColor;
-
-highp vec3 sampleLut(highp float redIndex, highp float greenIndex, highp float blueIndex) {
-  highp float x = redIndex + blueIndex * u_gridsize + 0.5;
-  highp float y = greenIndex + 0.5;
-  return texture(u_lut, vec2(x / u_texwidth, y / u_gridsize)).rgb;
-}
-
-void main() {
-  highp vec4 textureColor = texture(u_image, v_texCoord);
-
-  highp vec3 scaled = clamp(textureColor.rgb, 0.0, 1.0) * (u_gridsize - 1.0);
-  highp vec3 index0 = floor(scaled);
-  highp vec3 index1 = min(vec3(u_gridsize - 1.0), index0 + 1.0);
-  highp vec3 fraction = fract(scaled);
-
-  highp vec3 c000 = sampleLut(index0.r, index0.g, index0.b);
-  highp vec3 c100 = sampleLut(index1.r, index0.g, index0.b);
-  highp vec3 c010 = sampleLut(index0.r, index1.g, index0.b);
-  highp vec3 c110 = sampleLut(index1.r, index1.g, index0.b);
-  highp vec3 c001 = sampleLut(index0.r, index0.g, index1.b);
-  highp vec3 c101 = sampleLut(index1.r, index0.g, index1.b);
-  highp vec3 c011 = sampleLut(index0.r, index1.g, index1.b);
-  highp vec3 c111 = sampleLut(index1.r, index1.g, index1.b);
-
-  highp vec3 c00 = mix(c000, c100, fraction.r);
-  highp vec3 c10 = mix(c010, c110, fraction.r);
-  highp vec3 c01 = mix(c001, c101, fraction.r);
-  highp vec3 c11 = mix(c011, c111, fraction.r);
-  highp vec3 c0 = mix(c00, c10, fraction.g);
-  highp vec3 c1 = mix(c01, c11, fraction.g);
-  highp vec3 newColor = mix(c0, c1, fraction.b);
-
-  if (u_isBnW == 1.0) {
-    textureColor = textureColor * u_colorMatrix;
-  }
-
-  outColor = mix(textureColor, vec4(newColor, textureColor.a), u_intensity);
-}
-`;
-
-const effectsFragmentShaderSource = `#version 300 es
-precision highp float;
-
-uniform sampler2D u_image;
-uniform vec2 u_texelSize;
-uniform float u_exposure;
-uniform float u_contrast;
-uniform float u_saturation;
-uniform float u_temperature;
-uniform float u_tint;
-uniform float u_fade;
-uniform float u_highlight;
-uniform float u_shadow;
-uniform float u_sharpen;
-uniform float u_vignette;
-
-in highp vec2 v_texCoord;
-out vec4 outColor;
-
-vec3 applyTemperatureTint(vec3 color, float temperature, float tint) {
-  vec3 tempBias = vec3(temperature * 0.12, temperature * 0.03, temperature * -0.12);
-  vec3 tintBias = vec3(tint * 0.05, tint * -0.08, tint * 0.05);
-  return clamp(color + tempBias + tintBias, 0.0, 1.0);
-}
-
-vec3 applyContrast(vec3 color, float amount) {
-  return clamp((color - 0.5) * (1.0 + amount) + 0.5, 0.0, 1.0);
-}
-
-vec3 applySaturation(vec3 color, float amount) {
-  float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
-  return clamp(mix(vec3(luma), color, 1.0 + amount), 0.0, 1.0);
-}
-
-vec3 applyHighlightsShadows(vec3 color, float highlight, float shadow) {
-  float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
-  float highlightMask = smoothstep(0.45, 1.0, luma) * highlight;
-  float shadowMask = (1.0 - smoothstep(0.0, 0.55, luma)) * shadow;
-  vec3 highlightAdjusted = mix(color, color * 0.84, highlightMask);
-  vec3 shadowAdjusted = mix(highlightAdjusted, pow(max(highlightAdjusted, vec3(0.0)), vec3(0.85)), shadowMask);
-  return clamp(shadowAdjusted, 0.0, 1.0);
-}
-
-vec3 applyFade(vec3 color, float fade) {
-  return clamp(mix(color, color * 0.88 + 0.12, fade), 0.0, 1.0);
-}
-
-vec3 applyVignette(vec3 color, vec2 uv, float amount) {
-  if (amount <= 0.0) {
-    return color;
-  }
-
-  vec2 centered = uv - 0.5;
-  float radius = length(centered * vec2(1.05, 0.95)) * 1.8;
-  float mask = smoothstep(0.25, 1.0, radius) * amount;
-  return clamp(color * (1.0 - 0.42 * mask), 0.0, 1.0);
-}
-
-vec3 applySharpen(vec2 uv, vec3 baseColor, float amount) {
-  if (amount <= 0.0) {
-    return baseColor;
-  }
-
-  vec3 north = texture(u_image, uv + vec2(0.0, u_texelSize.y)).rgb;
-  vec3 south = texture(u_image, uv - vec2(0.0, u_texelSize.y)).rgb;
-  vec3 east = texture(u_image, uv + vec2(u_texelSize.x, 0.0)).rgb;
-  vec3 west = texture(u_image, uv - vec2(u_texelSize.x, 0.0)).rgb;
-  vec3 blur = (north + south + east + west) * 0.25;
-  vec3 sharpened = baseColor + (baseColor - blur) * amount * 1.6;
-  return clamp(sharpened, 0.0, 1.0);
-}
-
-void main() {
-  vec4 texel = texture(u_image, v_texCoord);
-  vec3 color = texel.rgb;
-
-  color *= exp2(u_exposure);
-  color = applyContrast(color, u_contrast);
-  color = applySaturation(color, u_saturation);
-  color = applyTemperatureTint(color, u_temperature, u_tint);
-  color = applyHighlightsShadows(color, u_highlight, u_shadow);
-  color = applyFade(color, u_fade);
-  color = applySharpen(v_texCoord, color, u_sharpen);
-  color = applyVignette(color, v_texCoord, u_vignette);
-
-  outColor = vec4(clamp(color, 0.0, 1.0), texel.a);
-}
-`;
-
-const blitFragmentShaderSource = `#version 300 es
-precision highp float;
-uniform sampler2D u_image;
-in highp vec2 v_texCoord;
-out vec4 outColor;
-
-void main() {
-  outColor = texture(u_image, v_texCoord);
-}
-`;
-
+const {
+  setupNativeCloudSyncSettings, saveNativeCloudSyncSettings,
+  updateCloudSyncStatus, setNativeCloudSyncMode,
+} = createCloudSettings({
+  state, getNativeBridge, getNativePlatform, setStatus,
+  isGallerySurfaceVisible, loadCombinedGalleryItems, renderGalleryWhenTransitionSafe,
+  elements: {
+    cloudSyncEnabledToggle, cloudSyncCameraToggle, cloudSyncBucketInput,
+    cloudSyncRegionInput, cloudSyncPrefixInput, cloudSyncAccessKeyInput,
+    cloudSyncSecretKeyInput, cloudSyncSessionTokenInput, cloudSyncSaveButton,
+    cloudSyncStatus, galleryCloudSyncProgress,
+  },
+});
 main();
 
 function createEmptyDebugHistory() {
@@ -791,21 +795,27 @@ async function main() {
   const androidPlatform = getNativePlatform() === "android";
   document.documentElement.classList.toggle("android-platform", androidPlatform);
   document.body.classList.toggle("android-platform", androidPlatform);
-  if (androidPlatform) {
-    state.importedEffects.spektraGrain.enabled = false;
-  }
-
-  if (!gl) {
-    emptyState.textContent = "This browser does not support WebGL2.";
-    disableControls("WebGL2 unavailable.");
-    return;
-  }
-
   try {
+    // Native Android shooting does not need a second renderer in the WebView.
+    if (!androidPlatform) initializeWebRenderer();
+    renderEffectControls();
+    bindCameraUi();
+    await initializeApp();
+  } catch (error) {
+    console.error(error);
+    disableControls("Failed to initialize app.");
+  }
+}
+
+function initializeWebRenderer() {
+  if (state.geometry && !state.webglContextLost) return;
+  if (state.webglContextLost) throw new Error("WebGL context is unavailable.");
+  gl ??= canvas.getContext("webgl2", { preserveDrawingBuffer: true });
+  if (!gl) throw new Error("This browser does not support WebGL2.");
     state.programs = {
-      lookup: createProgram(vertexShaderSource, lookupFragmentShaderSource),
-      effects: createProgram(vertexShaderSource, effectsFragmentShaderSource),
-      blit: createProgram(vertexShaderSource, blitFragmentShaderSource),
+      lookup: createProgram(gl, vertexShaderSource, lookupFragmentShaderSource),
+      effects: createProgram(gl, vertexShaderSource, effectsFragmentShaderSource),
+      blit: createProgram(gl, vertexShaderSource, blitFragmentShaderSource),
     };
     state.uniforms = {
       lookup: {
@@ -835,15 +845,7 @@ async function main() {
         image: gl.getUniformLocation(state.programs.blit, "u_image"),
       },
     };
-    state.geometry = initializeGeometry();
-    renderEffectControls();
-    renderImportedEffectControls();
-    bindCameraUi();
-    await initializeApp();
-  } catch (error) {
-    console.error(error);
-    disableControls("Failed to initialize renderer.");
-  }
+    state.geometry = initializeGeometry(gl, state.programs.lookup);
 }
 
 function armAppUiRevealFallback() {
@@ -868,10 +870,17 @@ function armAppUiRevealFallback() {
 }
 
 async function initializeApp() {
+  startAdaptiveShell(scheduleNativePreviewRectUpdate);
+  galleryRotationAnchor ??= installGalleryRotationAnchor(mobileGallery,galleryGrid);
+  doubleExposure = createDoubleExposure({bridge:getNativeBridge,camera:()=>lookSelect.value,
+    busy:()=>state.cameraCaptureInProgress || state.cameraStopping || state.gifCaptureInProgress});
   setStatus("Loading NOMO filter metadata...");
-  state.aesKey = await crypto.subtle.importKey("raw", NOMO_AES_KEY, "AES-CBC", false, ["decrypt"]);
-  state.filters = await loadFilterCatalog();
+  [state.aesKey, state.filters] = await Promise.all([
+    crypto.subtle.importKey("raw", NOMO_AES_KEY, "AES-CBC", false, ["decrypt"]),
+    loadFilterCatalog(),
+  ]);
   populateFilterSelect(state.filters);
+  doubleExposure.refresh();
   state.selectedFilterFilename = "";
   syncIntensityControlState();
   updateEffectControlState();
@@ -882,6 +891,308 @@ async function initializeApp() {
     revealAppUi();
   }
   initializeDeferredAssets();
+  initializeCameraBrowser();
+}
+
+function cameraBrowserHaptic() { getNativeBridge()?.hapticImpact?.({style:'light'}).catch(() => {}); }
+
+function changeQuickCameraSetting(id) {
+  if(state.cameraCaptureInProgress || state.focusCaptureInProgress || state.videoCaptureInProgress)return;
+  if(id==='video')return toggleVideoMode();
+  if(id==='flash')return toggleCameraFlash();
+  if(id==='exposure') {
+    state.exposurePriority=nextExposurePriority(state.exposurePriority);
+    writeStoredExposurePriority(state.exposurePriority);
+    syncMonochromePreviewSetting();
+  } else if(id==='zoom') {
+    state.zoom70Enabled=!state.zoom70Enabled;
+    writeStoredZoom70(state.zoom70Enabled);
+    clampCameraZoomRange();
+  } else if(id==='focus') {
+    state.defocusEachShot=!state.defocusEachShot;
+    writeStoredDefocusEachShot(state.defocusEachShot);
+  } else if(id==='grain') {
+    state.darkGrainEnabled=!state.darkGrainEnabled;
+    writeStoredDarkGrain(state.darkGrainEnabled);
+    cameraSamples?.invalidate();stylePreviewBrowser?.refreshRecipes();
+  }
+}
+
+function clampCameraZoomRange() {
+  if(!state.zoom70Enabled && state.cameraCropModeIndex>2) {
+    state.cameraCropModeIndex=2;
+    state.zoomHapticsGeneration++;
+    if(state.nativeCameraActive)getNativeBridge()?.setCropFactor?.({factor:getCameraCropFactor()}).catch(console.error);
+    updateCameraCropButton();scheduleNativePreviewRectUpdate();
+  }
+}
+
+function restoreStyleBrowserOrientation() {
+  styleBrowserOrientationActive=false;
+  document.body.classList.remove('style-preview-opening');
+  syncGalleryOrientation();
+}
+
+function toggleVideoMode() {
+  if(state.videoCaptureInProgress || state.videoCommandPending)return;
+  if(!state.videoMode && (!state.nativeCameraActive || !videoCameraSupported(state.filterMap.get(lookSelect.value)))) {
+    state.videoError='This camera needs a photo layout. Select a single-photo camera for video.';
+    window.alert(state.videoError);return;
+  }
+  state.videoMode=!state.videoMode;state.videoError='';state.videoDurationMs=0;
+  quickCameraSettings?.close();updateMobileCameraState();
+}
+
+async function handleVideoGesture(hold) {
+  const action=videoGestureAction({active:state.videoNativeRecordingActive,paused:state.videoPaused,
+    busy:state.videoCommandPending || (state.videoCaptureInProgress && !state.videoNativeRecordingActive)},hold);
+  if(!action)return;
+  if(action==='start')return startNativeVideoRecording();
+  if(action==='stop')return stopNativeVideoRecording('long-press');
+  state.videoCommandPending=true;updateMobileCameraState();
+  try {await getNativeBridge().pauseVideoRecording({paused:action==='pause'});}
+  catch(error){state.videoError=error.message;}
+  finally {state.videoCommandPending=false;updateMobileCameraState();}
+}
+
+function updateVideoIndicator() {
+  videoIndicator?.update({visible:state.videoMode && state.cameraActive && !state.cameraGalleryDeferred,
+    active:state.videoNativeRecordingActive,paused:state.videoPaused,busy:state.videoCommandPending ||
+    (state.videoCaptureInProgress && !state.videoNativeRecordingActive),durationMs:state.videoDurationMs,audio:state.videoAudio,error:state.videoError});
+}
+
+function initializeCameraBrowser() {
+  videoIndicator=createVideoIndicator({exit:toggleVideoMode});
+  getNativeBridge()?.addListener?.('nativeVideoState',event=>{
+    if(event.state==='recording') {state.videoNativeRecordingActive=true;state.videoPaused=false;}
+    if(event.state==='paused')state.videoPaused=true;
+    if(event.state==='finalized') {state.videoNativeRecordingActive=false;state.videoCaptureInProgress=false;state.videoPaused=false;}
+    state.videoDurationMs=event.durationMs ?? state.videoDurationMs;
+    if(event.state==='status'){updateVideoIndicator();return;}
+    updateMobileCameraState();
+  });
+  getNativeBridge()?.addListener?.('nativeVideoDevelopment',event=>{
+    if(event.item) {insertGalleryItemAtFront(event.item);requestGalleryRender('native-video-developed');}
+    if(event.state==='error')state.videoError='Video retained. Development will retry when you reopen the app.';
+    debugEvent('native-video-development',event);updateMobileCameraState();
+  });
+  quickCameraSettings=createQuickCameraSettings({
+    read:()=>({exposure:state.exposurePriority,flash:state.cameraFlashEnabled,zoom70:state.zoom70Enabled,defocus:state.defocusEachShot,grain:state.darkGrainEnabled,video:state.videoMode}),
+    onChange:changeQuickCameraSetting,
+    onVisibility(visible) {
+      document.body.classList.toggle('quick-camera-settings-open',visible);
+      cancelViewfinderHold();
+      setViewfinderExpanded(visible || state.videoMode || state.viewfinderExpandedPreferred,{remember:false});
+      syncNativeLevelGuide();
+    },
+  });
+  for(const id of readStoredFavoriteCameras())if(localStorage.getItem(`kono-camera-rating:${id}`)===null)localStorage.setItem(`kono-camera-rating:${id}`,'1');
+  cameraSamples = createCameraSamples({
+    storage:localStorage, cameras:() => [...state.filters].sort((a,b)=>readCameraRating(localStorage,b.filename)-readCameraRating(localStorage,a.filename)||a.name.localeCompare(b.name)), recipe:cameraSampleRecipe,
+    bridge:getNativeBridge, toUrl:getGalleryFileUrl,
+    safe:() => !state.selectedGalleryItem && !stylePreviewBrowser?.isOpen() && !sdCardBrowser?.isOpen() && Boolean(cameraBrowser?.isOpen() || cameraSamplePicker || isGallerySurfaceVisible()) && !state.captureInProgress && !state.cameraCaptureInProgress && !state.cameraStopping && !state.cameraStarting && !state.cameraSaveProcessing,
+    changed:(id,sample) => cameraBrowser?.updateSample(id,sample),
+    defaultSource:() => fetch('./assets/camera-sample-default.jpg').then(response => {if(!response.ok)throw new Error('Sample source missing');return response.blob();}),
+  });
+  stylePreviewBrowser=createStylePreviewBrowser({
+    getCameras:()=>state.filters,getRating:id=>readCameraRating(localStorage,id),bridge:getNativeBridge,toUrl:getGalleryFileUrl,
+    recipe:cameraSampleRecipe,
+    async beforeOpen() {
+      // Both style browsers use the portrait-locked camera coordinate system.
+      styleBrowserOrientationActive=true;
+      document.body.classList.add('style-preview-opening');
+      await syncGalleryOrientation();
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      if(getNativePlatform()==='android' && window.innerWidth>window.innerHeight)throw new Error('Style browser orientation did not settle');
+      const display=screen.orientation?.angle||0;
+      stylePreviewBrowser.setOrientation((cameraPageAngle-display+360)%360);
+    },
+    cancelOpen:restoreStyleBrowserOrientation,
+    async source(item) {
+      if(item.fileUrl)return {originalFileUrl:item.originalFileUrl||null,fileUrl:item.fileUrl,sourceKey:item.id||getGalleryItemKey(item)};
+      const blob=await getGalleryOriginalBlob(item);
+      if(!blob)throw new Error('Photo source unavailable');
+      return {dataUrl:await blobDataUrl(blob),sourceKey:getGalleryItemKey(item),originalAvailable:Boolean(item.originalBlob)};
+    },
+    async onPick(camera,item,sourceInfo) {
+      stylePreviewBrowser.close();
+      if(item.sdCard){await sdCardBrowser.apply(camera.filename);return;}
+      if(state.selectedGalleryItem!==item)return;
+      await applyGalleryPresetToSelectedItem(camera.filename,{stockFrames:true,allowDevelopedFallback:!sourceInfo.originalAvailable});
+    },
+    onVisibility:visible=>{
+      document.body.classList.toggle('style-preview-open',visible);
+      if(visible)document.body.classList.remove('style-preview-opening');
+      else {restoreStyleBrowserOrientation();sdCardBrowser?.resume();}
+      cameraSamples.setActive(!visible && Boolean(cameraBrowser.isOpen() || cameraSamplePicker || (isGallerySurfaceVisible()&&!state.selectedGalleryItem)));
+      syncScreenBrightness();
+    },
+    onClose:()=>syncScreenBrightness(),
+  });
+  stylePreviewBrowser.cleanup().catch(()=>{});
+  cameraBrowser = createCameraBrowser({
+    getCameras:() => state.filters,
+    getRating:id => readCameraRating(localStorage,typeof id==='string'?id:id.filename),
+    getSelected:() => lookSelect.value,
+    getSample:id => cameraSamples.get(typeof id==='string'?id:id.filename),
+    async onSelect(camera) {
+      await selectFilter(typeof camera==='string'?camera:camera.filename);
+      state.cameraListOpen=false;updateMobileCameraState();
+    },
+    onRate(id,rating) {
+      setCameraRating(localStorage,typeof id==='string'?id:id.filename,rating);
+      state.favoriteCameraFilenames=readStoredFavoriteCameras();
+      syncCameraListSelection();
+    },
+    onPickSample:openCameraSamplePicker,
+    onVisibility:visible => {
+      document.body.classList.toggle('camera-browser-open',visible);
+      cameraSamples.setActive(visible || Boolean(cameraSamplePicker) || isGallerySurfaceVisible());
+      state.cameraListOpen=visible;
+      syncScreenBrightness();
+    },
+    onClose:() => {state.cameraListOpen=false;updateMobileCameraState();},
+    onHaptic:cameraBrowserHaptic,
+  });
+  const applyAngle = value => {
+    cameraPageAngle=((Number(value)||0)%360+360)%360;
+    doubleExposure?.layout();
+    const display = window.innerWidth>window.innerHeight ? (screen.orientation?.angle||90) : (screen.orientation?.angle||0);
+    document.documentElement.dataset.galleryDisplayTurn=String(((display%360)+360)%360);
+    document.documentElement.style.setProperty('--gallery-icon-angle',`${(cameraPageAngle-display+360)%360}deg`);
+    cameraBrowser.setOrientation((cameraPageAngle-display+360)%360);
+    stylePreviewBrowser.setOrientation((cameraPageAngle-display+360)%360);
+    overlayBrowser?.setOrientation?.((cameraPageAngle-display+360)%360);
+    galleryFrameBrowser?.setOrientation?.((cameraPageAngle-display+360)%360);
+    quickCameraSettings?.setOrientation((cameraPageAngle-display+360)%360);
+    cameraNavigation?.cancel();
+  };
+  getNativeBridge()?.addListener?.('nativePageOrientation',event => applyAngle(event.angle));
+  getNativeBridge()?.getCameraPageOrientation?.().then(result=>applyAngle(result.angle)).catch(()=>{});
+  window.addEventListener('orientationchange',() => applyAngle(screen.orientation?.angle || 0));
+  window.addEventListener('resize',() => applyAngle(cameraPageAngle));
+  cameraNavigation=createCameraNavigation({target:workspace,
+    enabled:() => state.cameraActive && !state.videoCaptureInProgress && !state.videoCommandPending && !state.cameraGalleryDeferred && !state.mobileSettingsOpen && !cameraBrowser.isOpen() && !overlayBrowser?.isOpen() && !galleryFrameBrowser?.isOpen() && !sdCardBrowser?.isOpen() && !quickCameraSettings?.isOpen() && !document.hidden,
+    // Portrait-locked camera artwork is clockwise landscape: its default axes rotate 90 degrees.
+    angle:() => cameraPageAngle===0 ? 90 : cameraPageAngle,
+    onDrag(route,distance,dx,dy) {
+      if (route==='gallery') {
+        setCameraGalleryPeek(true);
+        const factor=Math.min(distance,window.innerHeight*.35)/Math.max(1,Math.hypot(dx,dy));
+        workspace.style.transition='none';
+        workspace.style.transform=`translate3d(${dx*factor}px,${dy*factor}px,0)`;
+        scheduleNativePreviewOffsetUpdate(dy*factor,dx*factor);
+      }
+    },
+    onCancel:resetCameraBrowserGesture,
+    onNavigate(route) {
+      resetCameraBrowserGesture();
+      if(route==='cameras')setCameraListOpen(true);
+      else if(route==='frames')openPhotoOverlayBrowser();
+      else if(route==='quick-settings')quickCameraSettings.open();
+      else openGalleryFromCamera({reason:'camera-swipe'});
+    },
+  });
+}
+
+function resetCameraBrowserGesture() {
+  workspace.style.transition='transform 180ms ease';workspace.style.transform='';
+  setCameraGalleryPeek(false);animateNativePreviewOffsetTo(0,180);
+  scheduleNativePreviewRectUpdate();
+}
+
+async function cameraSampleRecipe(camera,sourceSize=null,{includeLut=true,focusSoftnessEnabled=state.focusSoftnessEnabled,focusSoftnessPercent=.03,darkGrainEnabled=state.darkGrainEnabled}={}) {
+  if(camera.doubleExposureRecipe){
+    const first=await cameraSampleRecipe(state.filterMap.get('camera-4'),sourceSize,{includeLut,focusSoftnessEnabled,focusSoftnessPercent,darkGrainEnabled});
+    const second=await cameraSampleRecipe(state.filterMap.get('camera-37'),sourceSize,{includeLut,focusSoftnessEnabled,focusSoftnessPercent,darkGrainEnabled});
+    first.payload.filter.singleUseLab=false;second.payload.filter.singleUseLab=false;
+    first.payload.doubleExposureRecipe=second.payload;
+    first.payload.filter={...first.payload.filter,filename:DOUBLE_EXPOSURE_CAMERA};
+    return first;
+  }
+  const lut=includeLut ? await ensureLutBytes(camera.filename) : null;
+  if (includeLut && !lut) throw new Error('Camera LUT unavailable');
+  const filter = {
+    id:camera.id,name:camera.name,filename:camera.filename,groupFilename:camera.groupFilename,
+    filters:structuredClone(camera.filters||[]),overlayAssets:structuredClone(camera.overlayAssets||{}),
+    singleUseLab:state.singleUseLabEnabled || camera.recipe==='single-use-lab',
+    ...(focusSoftnessEnabled ? {focusSoftness:true,focusSoftnessPercent} : {}),
+    ...(darkGrainEnabled ? {darkGrain:true} : {}),
+  };
+  const main=structuredClone(filter);
+  const frameName=name=>/^frame(?:[-_.]|$)/i.test(String(name));
+  main.filters=main.filters.filter(effect=>{
+    const type=String(effect.type).toLowerCase(),params=effect.params||{};
+    const names=params.ImageNames||String(params.name||'').split('|');
+    return type!=='frame' && !(['blend','mixture'].includes(type) && names.some(frameName));
+  });
+  delete main.overlayAssets.frame;
+  if(main.overlayAssets.blend) main.overlayAssets.blend=main.overlayAssets.blend.filter(path=>!frameName(path.split('/').pop()));
+  const framed=(filter.overlayAssets.frame?.length || filter.overlayAssets.blend?.some(path=>frameName(path.split('/').pop()))) ? filter : null;
+  const digest=await hashSample(camera.filename);
+  const seed=parseInt(digest.slice(0,7),16);
+  const size=cameraSampleSize(camera.filename,sourceSize?.width||1536,sourceSize?.height||1024);
+  return {payload:{...(includeLut ? {lutBase64:bytesToBase64(lut)} : {}),width:size.width,height:size.height,
+    intensity:camera.isBnw?1:Number(defaults.intensity)/100,filter:main,effects:getFilterDefaultEffects(camera.filename),
+    overlaySelections:{grain:seed,dust:seed,lightLeak:seed,vignette:seed,stackTransform:seed}},frameFilter:framed};
+}
+
+async function openCameraSamplePicker(value) {
+  const camera=typeof value==='string'?state.filterMap.get(value):value;
+  if (!camera) return;
+  cameraSamplePicker=camera;
+  cameraBrowser.close();
+  document.body.classList.add('camera-sample-picker');
+  await openGalleryFromCamera({reason:'camera-sample-picker'});
+  cameraSamples.setActive(true);
+  renderGalleryWhenTransitionSafe('camera-sample-picker');
+}
+
+async function leaveCameraSamplePicker() {
+  clearCameraSamplePicker();
+  cameraSamplePickerReturning=true;
+  await openCameraFromGallery({reason:'camera-sample-picker-return'});
+}
+
+function clearCameraSamplePicker() {
+  cameraSamplePickerReturning=false;
+  pickerRenderToken++;
+  cameraSamplePicker=null;
+  galleryGrid.querySelectorAll('.camera-sample-picker-back').forEach(tile=>tile.remove());
+  for (const card of galleryGrid.querySelectorAll('[data-gallery-key]')) {
+    if (!pickerPreviewUrls.has(card.dataset.galleryKey)) continue;
+    const item=state.galleryItems.find(value=>getGalleryItemKey(value)===card.dataset.galleryKey);
+    const image=card.querySelector('img');
+    if(item && image)setGalleryThumbnailImage(item,image,card);
+  }
+  for (const url of pickerPreviewUrls.values()) URL.revokeObjectURL(url);
+  pickerPreviewUrls.clear();
+  document.body.classList.remove('camera-sample-picker');
+}
+
+async function previewCameraSampleItem(item) {
+  const camera=cameraSamplePicker;
+  if (!camera) return;
+  const token=++pickerRenderToken;
+  try {
+    const original=await getGalleryOriginalBlob(item);
+    const job=await cameraSampleRecipe(camera);
+    const result=await getNativeBridge().processPhotoStack({...job.payload,filter:job.frameFilter||job.payload.filter,
+      previewFrameGeometry:Boolean(job.frameFilter),maxSide:1024,dataUrl:await blobDataUrl(original)});
+    if(token!==pickerRenderToken || camera!==cameraSamplePicker)return;
+    const key=getGalleryItemKey(item),url=URL.createObjectURL(await dataUrlToBlob(result.dataUrl));
+    const previous=pickerPreviewUrls.get(key);if(previous)URL.revokeObjectURL(previous);
+    pickerPreviewUrls.set(key,url);
+    for (const card of galleryGrid.querySelectorAll('[data-gallery-key]')) if(card.dataset.galleryKey===key)card.querySelector('img').src=url;
+  } catch(error) {console.error('Camera sample preview unavailable',error);}
+}
+
+async function assignCameraSampleItem(item) {
+  if (!cameraSamplePicker) return;
+  try {
+    await cameraSamples.assign(cameraSamplePicker,await getGalleryOriginalBlob(item));
+    await leaveCameraSamplePicker();
+  } catch(error) {console.error(error);setStatus('Unable to choose this sample.');}
 }
 
 function revealAppUi() {
@@ -900,6 +1211,7 @@ function initializeDeferredAssets() {
   syncEffectInputs();
   updateEffectControlState();
   warmCaptureAssets(lookSelect.value, "app-init");
+  if (getNativePlatform() === "android") return;
   ensureCameraOverlayImages(lookSelect.value)
     .then(() => renderImageAfterSettingsChange())
     .catch((error) => console.error(error));
@@ -918,7 +1230,9 @@ async function loadNomoOverlayImages() {
 
 async function ensureCameraOverlayImages(filename, options = {}) {
   const activate = options.activate !== false;
-  const filter = state.filterMap.get(filename);
+  const selectionAtStart = selectedOverlayId;
+  const cacheKey = `${filename}:${selectionAtStart}`;
+  const filter = selectedStackFilter(state.filterMap.get(filename));
   if (!filter) {
     if (activate) {
       state.currentCameraOverlayImages = null;
@@ -926,24 +1240,27 @@ async function ensureCameraOverlayImages(filename, options = {}) {
     return null;
   }
 
-  if (state.cameraOverlayCache.has(filename)) {
-    const cached = state.cameraOverlayCache.get(filename);
+  if (state.cameraOverlayCache.has(cacheKey)) {
+    const cached = state.cameraOverlayCache.get(cacheKey);
     if (activate) {
       state.currentCameraOverlayImages = cached;
     }
     return cached;
   }
 
-  const overlayAssets = filter.overlayAssets ?? {};
-  const loaded = {};
-  await Promise.all(
-    Object.entries(overlayAssets).map(async ([kind, paths]) => {
-      loaded[kind] = await Promise.all(paths.map((path) => loadOverlayImage(`${CAMERA_ASSETS_ROOT}/${path}`)));
-    }),
-  );
-
-  state.cameraOverlayCache.set(filename, loaded);
-  if (activate) {
+  let promise = state.cameraOverlayPromises.get(cacheKey);
+  if (!promise) {
+    promise = Promise.all(Object.entries(filter.overlayAssets ?? {}).map(async ([kind, paths]) => [
+      kind, await Promise.all(paths.map((path) => loadOverlayImage(`${CAMERA_ASSETS_ROOT}/${path}`))),
+    ])).then((entries) => {
+      const loaded = Object.fromEntries(entries);
+      state.cameraOverlayCache.set(cacheKey, loaded);
+      return loaded;
+    }).finally(() => state.cameraOverlayPromises.delete(cacheKey));
+    state.cameraOverlayPromises.set(cacheKey, promise);
+  }
+  const loaded = await promise;
+  if (activate && lookSelect.value === filename && selectedOverlayId === selectionAtStart) {
     state.currentCameraOverlayImages = loaded;
   }
   return loaded;
@@ -958,8 +1275,8 @@ function warmCaptureAssets(filename, reason = "background") {
   }
   const startedAt = performance.now();
   return Promise.all([
-    ensureLutBytes(filename),
-    ensureCameraOverlayImages(filename, { activate: false }),
+    ensureLutBytes(filename).then((bytes) => getCaptureLutBase64(filename, bytes)),
+    getNativePlatform() === "android" ? null : ensureCameraOverlayImages(filename, { activate: false }),
   ]).then(() => {
     debugEvent("capture-assets:warmed", {
       camera: state.filterMap.get(filename)?.name ?? filename,
@@ -988,6 +1305,11 @@ async function loadFilterCatalog() {
     isBnw: isBnwCamera(camera),
   }));
 
+  const gr = allFilters.find(camera=>camera.filename==='camera-4');
+  allFilters.push(...structuredClone(KODAK_FUNSAVER_PROFILES));
+  if(gr)allFilters.push({...structuredClone(gr),name:'Minilux GR',filename:DOUBLE_EXPOSURE_CAMERA,
+    group:'KONO Cameras',cameraListGroup:'KONO Cameras',groupFilename:'downloaded-nomo-cameras',isBnw:false,doubleExposureRecipe:true});
+
   for (const filter of allFilters) {
     state.filterMap.set(filter.filename, filter);
   }
@@ -996,13 +1318,12 @@ async function loadFilterCatalog() {
 }
 
 function isBnwCamera(camera) {
-  return BNW_CAMERA_NAMES.has(String(camera.name ?? "").trim());
+  return camera.isBnw === true || BNW_CAMERA_NAMES.has(String(camera.name ?? "").trim());
 }
 
 function populateFilterSelect(filters) {
   lookSelect.innerHTML = "";
   cameraLookSelect.innerHTML = "";
-  cameraList.innerHTML = "";
   const groups = new Map();
   const cameraGroups = new Map();
 
@@ -1034,9 +1355,6 @@ function populateFilterSelect(filters) {
     cameraGroups.get(groupLabel).append(cameraOption);
   }
 
-  populateCameraDrawerList(filters);
-  renderFavoriteCameraDrawer();
-
   lookSelect.disabled = filters.length === 0;
   cameraLookSelect.disabled = filters.length === 0;
 
@@ -1050,86 +1368,6 @@ function populateFilterSelect(filters) {
     writeStoredSelectedCamera(initialFilename);
   }
   syncCameraListSelection();
-}
-
-function populateCameraDrawerList(filters) {
-  cameraList.innerHTML = "";
-  state.cameraListSelectionKey = "";
-  const randomButton = document.createElement("button");
-  randomButton.type = "button";
-  randomButton.className = "camera-list__item";
-  randomButton.dataset.filename = RANDOM_CAMERA_FILENAME;
-  randomButton.textContent = "Random Cam";
-  randomButton.addEventListener("click", () => {
-    if (state.cameraSwipe.suppressNextListClick) {
-      state.cameraSwipe.suppressNextListClick = false;
-      return;
-    }
-    selectFilter(RANDOM_CAMERA_FILENAME).catch((error) => console.error(error));
-    setCameraListOpen(false);
-  });
-  cameraList.append(randomButton);
-
-  const favoriteFilters = filters.filter((filter) => state.favoriteCameraFilenames.has(filter.filename));
-  if (favoriteFilters.length) {
-    appendCameraDrawerGroup("Favorites", favoriteFilters);
-  }
-
-  const drawerGroups = new Map();
-  for (const filter of filters) {
-    const groupLabel = filter.cameraListGroup ?? filter.group;
-    if (!drawerGroups.has(groupLabel)) {
-      drawerGroups.set(groupLabel, []);
-    }
-    drawerGroups.get(groupLabel).push(filter);
-  }
-
-  for (const [groupLabel, groupFilters] of drawerGroups.entries()) {
-    appendCameraDrawerGroup(groupLabel, groupFilters);
-  }
-}
-
-function appendCameraDrawerGroup(groupLabel, groupFilters) {
-  const cameraListHeading = document.createElement("div");
-  cameraListHeading.className = "camera-list__heading";
-  cameraListHeading.textContent = groupLabel;
-  cameraList.append(cameraListHeading);
-
-  for (const filter of groupFilters) {
-    cameraList.append(createCameraListRow(filter));
-  }
-}
-
-function createCameraListRow(filter) {
-  const row = document.createElement("div");
-  row.className = "camera-list__row";
-
-  const cameraButton = document.createElement("button");
-  cameraButton.type = "button";
-  cameraButton.className = "camera-list__item";
-  cameraButton.dataset.filename = filter.filename;
-  cameraButton.textContent = filter.name;
-  cameraButton.addEventListener("click", () => {
-    if (state.cameraSwipe.suppressNextListClick) {
-      state.cameraSwipe.suppressNextListClick = false;
-      return;
-    }
-    handleFilterSelection(filter.filename);
-    setCameraListOpen(false);
-  });
-
-  const favoriteButton = document.createElement("button");
-  favoriteButton.type = "button";
-  favoriteButton.className = "camera-list__favorite";
-  favoriteButton.dataset.filename = filter.filename;
-  favoriteButton.setAttribute("aria-label", `Toggle ${filter.name} favorite`);
-  favoriteButton.addEventListener("click", (event) => {
-    event.stopPropagation();
-    toggleFavoriteCamera(filter.filename);
-  });
-
-  row.append(cameraButton, favoriteButton);
-  return row;
 }
 
 function loadFilterEffectDefaults(filters) {
@@ -1340,155 +1578,13 @@ function renderEffectControls() {
       }
 
       updateEffectControlState();
+      persistCameraEffectOverrides();
       renderImageAfterSettingsChange();
     });
   }
 }
 
-function renderImportedEffectControls() {
-  importedEffectsRoot.innerHTML = "";
-  state.importedEffectInputs.clear();
-  if (getNativePlatform() === "android") {
-    state.importedEffects.spektraGrain.enabled = false;
-    return;
-  }
 
-  const card = document.createElement("div");
-  card.className = "effect-card";
-
-  const row = document.createElement("div");
-  row.className = "effect-card__row";
-
-  const label = document.createElement("span");
-  label.className = "effect-card__label";
-  label.textContent = SPEKTRA_GRAIN_EFFECT.label;
-
-  const input = document.createElement("input");
-  input.type = "checkbox";
-  input.className = "toggle-switch";
-  input.checked = state.importedEffects.spektraGrain.enabled;
-
-  row.append(label, input);
-
-  const presetSelect = document.createElement("select");
-  presetSelect.className = "imported-effect-select";
-  presetSelect.disabled = !state.importedEffects.spektraGrain.enabled;
-  for (const preset of SPEKTRA_GRAIN_EFFECT.presets) {
-    const option = document.createElement("option");
-    option.value = preset;
-    option.textContent = preset;
-    presetSelect.append(option);
-  }
-  presetSelect.value = state.importedEffects.spektraGrain.preset;
-
-  const modeSelect = document.createElement("select");
-  modeSelect.className = "imported-effect-select";
-  modeSelect.disabled = !state.importedEffects.spektraGrain.enabled;
-  for (const mode of SPEKTRA_GRAIN_EFFECT.modes) {
-    const option = document.createElement("option");
-    option.value = mode.value;
-    option.textContent = mode.label;
-    modeSelect.append(option);
-  }
-  modeSelect.value = state.importedEffects.spektraGrain.mode ?? SPEKTRA_GRAIN_EFFECT.defaultMode;
-
-  card.append(row, presetSelect, modeSelect);
-
-  card.title = SPEKTRA_GRAIN_EFFECT.anchor;
-
-  importedEffectsRoot.append(card);
-  state.importedEffectInputs.set(SPEKTRA_GRAIN_EFFECT.id, { input, presetSelect, modeSelect });
-
-  input.addEventListener("input", () => {
-    state.importedEffects.spektraGrain.enabled = input.checked;
-    presetSelect.disabled = !input.checked;
-    modeSelect.disabled = !input.checked;
-    renderImageAfterSettingsChange();
-  });
-
-  presetSelect.addEventListener("input", () => {
-    state.importedEffects.spektraGrain.preset = presetSelect.value;
-    renderImageAfterSettingsChange();
-  });
-
-  modeSelect.addEventListener("input", () => {
-    state.importedEffects.spektraGrain.mode = modeSelect.value;
-    renderImageAfterSettingsChange();
-  });
-
-}
-
-function createShader(type, source) {
-  const shader = gl.createShader(type);
-  gl.shaderSource(shader, source);
-  gl.compileShader(shader);
-
-  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-    const error = gl.getShaderInfoLog(shader);
-    gl.deleteShader(shader);
-    throw new Error(error);
-  }
-
-  return shader;
-}
-
-function createProgram(vertexSource, fragmentSource) {
-  const vertexShader = createShader(gl.VERTEX_SHADER, vertexSource);
-  const fragmentShader = createShader(gl.FRAGMENT_SHADER, fragmentSource);
-  const program = gl.createProgram();
-
-  gl.attachShader(program, vertexShader);
-  gl.attachShader(program, fragmentShader);
-  gl.linkProgram(program);
-  gl.deleteShader(vertexShader);
-  gl.deleteShader(fragmentShader);
-
-  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-    const error = gl.getProgramInfoLog(program);
-    gl.deleteProgram(program);
-    throw new Error(error);
-  }
-
-  return program;
-}
-
-function initializeGeometry() {
-  const vao = gl.createVertexArray();
-  const positionBuffer = gl.createBuffer();
-  const texCoordBuffer = gl.createBuffer();
-  const positionLocation = gl.getAttribLocation(state.programs.lookup, "a_position");
-  const texCoordLocation = gl.getAttribLocation(state.programs.lookup, "a_texCoord");
-
-  gl.bindVertexArray(vao);
-  gl.bindBuffer(gl.ARRAY_BUFFER, positionBuffer);
-  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
-    -1, -1,
-    1, -1,
-    -1, 1,
-    -1, 1,
-    1, -1,
-    1, 1,
-  ]), gl.STATIC_DRAW);
-  gl.enableVertexAttribArray(positionLocation);
-  gl.vertexAttribPointer(positionLocation, 2, gl.FLOAT, false, 0, 0);
-
-  gl.bindBuffer(gl.ARRAY_BUFFER, texCoordBuffer);
-  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
-    0, 1,
-    1, 1,
-    0, 0,
-    0, 0,
-    1, 1,
-    1, 0,
-  ]), gl.STATIC_DRAW);
-  gl.enableVertexAttribArray(texCoordLocation);
-  gl.vertexAttribPointer(texCoordLocation, 2, gl.FLOAT, false, 0, 0);
-
-  gl.bindVertexArray(null);
-  gl.bindBuffer(gl.ARRAY_BUFFER, null);
-
-  return { vao, positionBuffer, texCoordBuffer };
-}
 
 function bindCameraUi() {
   syncThemeSetting();
@@ -1499,6 +1595,7 @@ function bindCameraUi() {
   syncMinimalModeSetting();
   syncLevelGuideSetting();
   syncFocalLabelSetting();
+  syncMonochromePreviewSetting();
   syncShutterLongPressSettings();
   updateMobileCameraState();
   MOBILE_MEDIA_QUERY.addEventListener("change", handleMobileViewportChange);
@@ -1530,281 +1627,136 @@ function isMobileView() {
   return MOBILE_MEDIA_QUERY.matches;
 }
 
-function readStoredCameraPermission() {
-  try {
-    return window.localStorage.getItem(CAMERA_PERMISSION_STORAGE_KEY);
-  } catch {
-    return null;
+function syncMonochromePreviewSetting() {
+  monochromePreviewToggle.checked = state.monochromePreviewEnabled;
+  state.highlightPriorityEnabled=state.exposurePriority==='highlight';
+  exposurePrioritySelect.value = state.exposurePriority;
+  galleryRotationToggle.checked = state.galleryRotationEnabled;
+  document.body.classList.toggle("monochrome-viewfinder", state.monochromePreviewEnabled);
+  const bridge = getNativeBridge();
+  if (bridge?.setPreviewMonochrome) {
+    bridge.setPreviewMonochrome({ enabled: state.monochromePreviewEnabled }).catch(console.error);
+  }
+  if (bridge?.setHighlightPriorityMetering) {
+    bridge.setHighlightPriorityMetering({ enabled: state.highlightPriorityEnabled,mode:state.exposurePriority }).catch(console.error);
   }
 }
 
-function writeStoredCameraPermission(value) {
-  try {
-    window.localStorage.setItem(CAMERA_PERMISSION_STORAGE_KEY, value);
-  } catch {
-    // Storage can be unavailable in private mode; browser permission remains authoritative.
+function syncGalleryOrientation() {
+  document.body.classList.toggle("gallery-rotation-enabled", state.galleryRotationEnabled);
+  const enabled = state.galleryRotationEnabled && !state.mobileSettingsOpen
+    && !styleBrowserOrientationActive
+    && !state.cameraOrientationSettling
+    && state.galleryOrientationRequested;
+  const bridge = getNativeBridge();
+  if (!bridge?.setGalleryOrientation || state.nativeGalleryOrientation === enabled) return;
+  state.nativeGalleryOrientation = enabled;
+  const revision = state.galleryOrientationRevision = (state.galleryOrientationRevision ?? 0) + 1;
+  state.galleryOrientationLandscape = enabled ? [90,270].includes(state.galleryEntryCameraAngle??cameraPageAngle) : false;
+  document.body.classList.toggle("gallery-orientation-pending", enabled && getNativePlatform() === "android");
+  clearTimeout(state.galleryOrientationTimeout);
+  state.galleryOrientationTimeout = setTimeout(() => document.body.classList.remove("gallery-orientation-pending"), 1500);
+  return bridge.setGalleryOrientation({ enabled,entryAngle:state.galleryEntryCameraAngle??cameraPageAngle }).then((result) => {
+    if (state.galleryOrientationRevision !== revision) return;
+    if(result?.cancelled)return;
+    state.galleryOrientationLandscape = enabled && typeof result?.landscape === "boolean" ? result.landscape : null;
+    settleGalleryOrientation();
+  }).catch((error) => {
+    if (state.galleryOrientationRevision !== revision) return;
+    state.nativeGalleryOrientation = null;
+    document.body.classList.remove("gallery-orientation-pending");
+    console.error(error);
+  });
+}
+
+function settleGalleryOrientation() {
+  if (state.galleryOrientationLandscape == null || (window.innerWidth > window.innerHeight) === state.galleryOrientationLandscape) {
+    document.body.classList.remove("gallery-orientation-pending");
+    clearTimeout(state.galleryOrientationTimeout);
   }
 }
 
-function readStoredSelectedCamera() {
-  try {
-    return window.localStorage.getItem(SELECTED_CAMERA_STORAGE_KEY);
-  } catch {
-    return null;
+function isGalleryLandscapeLayout() {
+  return state.galleryRotationEnabled && window.innerWidth > window.innerHeight && isMobileView();
+}
+
+function refreshGalleryCardLayout() {
+  const landscape = isGalleryLandscapeLayout();
+  if (state.galleryLayoutLandscape !== landscape) {
+    state.galleryLayoutLandscape = landscape;
+  }
+  for (const card of galleryGrid.querySelectorAll(".mobile-gallery__item")) {
+    const aspect = Number(card.style.getPropertyValue("--gallery-item-aspect"));
+    card.style.setProperty("--gallery-item-row-span", String(getGalleryItemRowSpan(null, aspect)));
+  }
+  galleryRotationAnchor?.restore(landscape);
+}
+
+function setViewfinderExpanded(enabled, { remember = true } = {}) {
+  if(state.videoMode) {enabled=true;remember=false;}
+  if (remember) state.viewfinderExpandedPreferred = Boolean(enabled);
+  document.body.classList.toggle("square-viewfinder", !state.videoMode && lookSelect.value === "camera-46");
+  const expanded = Boolean(enabled && state.cameraActive && !state.cameraGalleryDeferred
+    && !state.mobileSettingsOpen);
+  if (state.viewfinderExpanded === expanded) return;
+  state.viewfinderExpanded = expanded;
+  document.body.classList.toggle("viewfinder-expanded", state.viewfinderExpanded);
+  cameraPreviewGalleryButton.setAttribute("aria-pressed", String(state.viewfinderExpanded));
+  cameraPreviewGalleryButton.setAttribute("aria-label", state.viewfinderExpanded ? "Hold to restore camera view; tap to take photo" : "Hold to expand live viewfinder");
+  const revision = state.nativeExpandedPreviewRevision = (state.nativeExpandedPreviewRevision ?? 0) + 1;
+  state.nativeExpandedPreviewPending = true;
+  Promise.resolve(getNativeBridge()?.setExpandedPreview?.({ enabled: state.viewfinderExpanded }))
+    .catch(console.error).finally(() => {
+      if (state.nativeExpandedPreviewRevision === revision) state.nativeExpandedPreviewPending = false;
+    });
+  scheduleNativePreviewRectUpdate();
+  syncNativeLevelGuide();
+}
+
+function syncVisualLevelSettings() {
+  visualLevelToggle.checked = state.visualLevelEnabled;
+  visualLevelClickToggle.checked = state.visualLevelClickEnabled;
+  visualLevelClickSetting.hidden = !state.visualLevelEnabled;
+}
+
+function returnToCameraFromHardware() {
+  quickCameraSettings?.close();
+  stylePreviewBrowser?.close();
+  clearCameraSamplePicker();
+  overlayBrowser?.close();
+  cancelHardwareShutterLongPress("programmableKey");
+  closeGalleryItem();
+  exitGallerySelectionMode();
+  setCameraListOpen(false);
+  setFavoriteCameraDrawerOpen(false);
+  state.mobileSettingsOpen = false;
+  openCameraFromGallery({ reason: "hardware-camera-return" });
+}
+
+function vibrateZoomLevel(index, generation) {
+  const count = Math.max(1, Math.min(4, index + 1));
+  const bridge = getNativeBridge();
+  for (let pulse = 0; pulse < count; pulse++) {
+    window.setTimeout(() => {
+      if (!state.zoomHapticsEnabled || generation !== state.zoomHapticsGeneration
+        || document.hidden || !state.cameraActive || state.cameraCaptureInProgress) return;
+      if (bridge?.hapticImpact) {
+        bridge.hapticImpact({ style: "zoom", suppressLevelMs: 220 }).catch(() => {});
+      } else if (navigator.vibrate) {
+        navigator.vibrate(65);
+      }
+    }, pulse * 170);
   }
 }
 
-function writeStoredSelectedCamera(filename) {
-  if (!filename || filename === RANDOM_CAMERA_FILENAME) {
-    return;
-  }
-  try {
-    window.localStorage.setItem(SELECTED_CAMERA_STORAGE_KEY, filename);
-  } catch {
-    // Storage can be unavailable in private mode; the in-memory selection still works.
-  }
-}
-
-function readStoredFavoriteCameras() {
-  try {
-    const parsed = JSON.parse(window.localStorage.getItem(FAVORITE_CAMERAS_STORAGE_KEY) ?? "[]");
-    return new Set(Array.isArray(parsed) ? parsed.filter((filename) => typeof filename === "string") : []);
-  } catch {
-    return new Set();
-  }
-}
-
-function writeStoredFavoriteCameras() {
-  try {
-    window.localStorage.setItem(FAVORITE_CAMERAS_STORAGE_KEY, JSON.stringify([...state.favoriteCameraFilenames]));
-  } catch {
-    // Storage can be unavailable in private mode; favorites persist for this session only.
-  }
-}
-
-function readStoredGalleryTwoColumn() {
-  try {
-    return window.localStorage.getItem(GALLERY_TWO_COLUMN_STORAGE_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
-
-function writeStoredGalleryTwoColumn(value) {
-  try {
-    window.localStorage.setItem(GALLERY_TWO_COLUMN_STORAGE_KEY, value ? "1" : "0");
-  } catch {
-    // Storage can be unavailable in private mode; the in-memory setting still works.
-  }
-}
-
-function readStoredGalleryDisplayLimit() {
-  try {
-    const value = window.localStorage.getItem(GALLERY_DISPLAY_LIMIT_STORAGE_KEY);
-    return GALLERY_DISPLAY_LIMIT_VALUES.has(value) ? value : "default";
-  } catch {
-    return "default";
-  }
-}
-
-function writeStoredGalleryDisplayLimit(value) {
-  try {
-    window.localStorage.setItem(
-      GALLERY_DISPLAY_LIMIT_STORAGE_KEY,
-      GALLERY_DISPLAY_LIMIT_VALUES.has(value) ? value : "default",
-    );
-  } catch {
-    // Storage can be unavailable in private mode; the in-memory setting still works.
-  }
-}
-
-function readStoredTheme() {
-  try {
-    const value = window.localStorage.getItem(THEME_STORAGE_KEY);
-    return THEME_VALUES.has(value) ? value : "dark";
-  } catch {
-    return "dark";
-  }
-}
-
-function writeStoredTheme(value) {
-  try {
-    window.localStorage.setItem(THEME_STORAGE_KEY, value);
-  } catch {
-    // Storage can be unavailable in private mode; the in-memory setting still works.
-  }
-}
-
-function normalizeAccentColor(value) {
-  const color = String(value ?? "").trim().toLowerCase();
-  return /^#[0-9a-f]{6}$/i.test(color) ? color : DEFAULT_ACCENT_COLOR;
-}
-
-function readStoredAccentColor() {
-  try {
-    return normalizeAccentColor(window.localStorage.getItem(ACCENT_COLOR_STORAGE_KEY));
-  } catch {
-    return DEFAULT_ACCENT_COLOR;
-  }
-}
-
-function writeStoredAccentColor(value) {
-  try {
-    window.localStorage.setItem(ACCENT_COLOR_STORAGE_KEY, normalizeAccentColor(value));
-  } catch {
-    // Storage can be unavailable in private mode; the in-memory setting still works.
-  }
-}
-
-function readStoredHalfSizeSave() {
-  try {
-    return window.localStorage.getItem(HALF_SIZE_SAVE_STORAGE_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
-
-function writeStoredHalfSizeSave(value) {
-  try {
-    window.localStorage.setItem(HALF_SIZE_SAVE_STORAGE_KEY, value ? "1" : "0");
-  } catch {
-    // Storage can be unavailable in private mode; the in-memory setting still works.
-  }
-}
-
-function readStoredMinimalMode() {
-  try {
-    const value = window.localStorage.getItem(MINIMAL_MODE_STORAGE_KEY);
-    return value === null ? true : value === "1";
-  } catch {
-    return true;
-  }
-}
-
-function writeStoredMinimalMode(value) {
-  try {
-    window.localStorage.setItem(MINIMAL_MODE_STORAGE_KEY, value ? "1" : "0");
-  } catch {
-    // Storage can be unavailable in private mode; the in-memory setting still works.
-  }
-}
-
-function readStoredLevelGuide() {
-  try {
-    const value = window.localStorage.getItem(LEVEL_GUIDE_STORAGE_KEY);
-    return value === null ? true : value === "1";
-  } catch {
-    return true;
-  }
-}
-
-function writeStoredLevelGuide(value) {
-  try {
-    window.localStorage.setItem(LEVEL_GUIDE_STORAGE_KEY, value ? "1" : "0");
-  } catch {
-    // Storage can be unavailable in private mode; the in-memory setting still works.
-  }
-}
-
-function readStoredFocalLabel() {
-  try {
-    return window.localStorage.getItem(FOCAL_LABEL_STORAGE_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
-
-function writeStoredFocalLabel(value) {
-  try {
-    window.localStorage.setItem(FOCAL_LABEL_STORAGE_KEY, value ? "1" : "0");
-  } catch {
-    // Storage can be unavailable in private mode; the in-memory setting still works.
-  }
-}
-
-function readStoredShutterLongPressAction() {
-  try {
-    const value = window.localStorage.getItem(SHUTTER_LONG_PRESS_ACTION_STORAGE_KEY);
-    if (value === "video") {
-      return "focus";
-    }
-    return SHUTTER_LONG_PRESS_ACTION_VALUES.has(value) ? value : "gif";
-  } catch {
-    return "gif";
-  }
-}
-
-function writeStoredShutterLongPressAction(value) {
-  try {
-    window.localStorage.setItem(
-      SHUTTER_LONG_PRESS_ACTION_STORAGE_KEY,
-      SHUTTER_LONG_PRESS_ACTION_VALUES.has(value) ? value : "gif",
-    );
-  } catch {
-    // Storage can be unavailable in private mode; the in-memory setting still works.
-  }
-}
-
-function readStoredGifDuration() {
-  try {
-    const value = window.localStorage.getItem(GIF_DURATION_STORAGE_KEY);
-    return GIF_DURATION_VALUES.has(value) ? value : "2";
-  } catch {
-    return "2";
-  }
-}
-
-function writeStoredGifDuration(value) {
-  try {
-    window.localStorage.setItem(GIF_DURATION_STORAGE_KEY, GIF_DURATION_VALUES.has(value) ? value : "2");
-  } catch {
-    // Storage can be unavailable in private mode; the in-memory setting still works.
-  }
-}
-
-function readStoredGifBoomerang() {
-  try {
-    return window.localStorage.getItem(GIF_BOOMERANG_STORAGE_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
-
-function writeStoredGifBoomerang(value) {
-  try {
-    window.localStorage.setItem(GIF_BOOMERANG_STORAGE_KEY, value ? "1" : "0");
-  } catch {
-    // Storage can be unavailable in private mode; the in-memory setting still works.
-  }
-}
-
-function readStoredFocusDistance() {
-  try {
-    const value = window.localStorage.getItem(FOCUS_DISTANCE_STORAGE_KEY);
-    return FOCUS_DISTANCE_VALUES.has(value) ? value : "closest";
-  } catch {
-    return "closest";
-  }
-}
-
-function writeStoredFocusDistance(value) {
-  try {
-    window.localStorage.setItem(FOCUS_DISTANCE_STORAGE_KEY, FOCUS_DISTANCE_VALUES.has(value) ? value : "closest");
-  } catch {
-    // Storage can be unavailable in private mode; the in-memory setting still works.
-  }
-}
-
-function readStoredLevelZone() {
-  return "wide";
-}
-
-function writeStoredLevelZone(value) {
-  try {
-    window.localStorage.setItem(LEVEL_ZONE_STORAGE_KEY, value);
-  } catch {
-    // Storage can be unavailable in private mode; the in-memory setting still works.
-  }
+function announceZoomLevel() {
+  if (!state.zoomAnnouncementPending || document.hidden || !state.cameraActive
+    || state.cameraGalleryDeferred || (state.nativeCameraActive && !state.nativeCameraReady)) return;
+  state.zoomAnnouncementPending = false;
+  const now = performance.now();
+  if (now - (state.zoomAnnouncementLastAt ?? -1000) < 500) return;
+  state.zoomAnnouncementLastAt = now;
+  vibrateZoomLevel(state.cameraCropModeIndex, ++state.zoomHapticsGeneration);
 }
 
 function syncGalleryLayoutSetting() {
@@ -1812,6 +1764,7 @@ function syncGalleryLayoutSetting() {
   if (galleryTwoColumnToggle) {
     galleryTwoColumnToggle.checked = state.galleryTwoColumn;
   }
+  document.dispatchEvent(new Event('settings:refresh'));
 }
 
 function getGalleryDisplayLimitCount() {
@@ -1830,7 +1783,8 @@ function getGalleryDisplayLimitCount() {
 
 function getGalleryVisibleItems() {
   const limit = getGalleryDisplayLimitCount();
-  return Number.isFinite(limit) ? state.galleryItems.slice(0, limit) : state.galleryItems;
+  const items=cameraSamplePicker ? state.galleryItems.filter(item=>!item.processing && !isGalleryVideoItem(item) && !isGalleryGifItem(item)) : state.galleryItems;
+  return Number.isFinite(limit) ? items.slice(0, limit) : items;
 }
 
 function syncGalleryDisplayLimitSetting() {
@@ -1885,9 +1839,12 @@ function syncAccentColorSetting() {
 }
 
 function syncHalfSizeSaveSetting() {
+  if (highestQualityToggle) highestQualityToggle.checked = state.highestQuality;
+  if (halfSizeSaveToggle) halfSizeSaveToggle.disabled = state.highestQuality;
   if (halfSizeSaveToggle) {
     halfSizeSaveToggle.checked = state.halfSizeSave;
   }
+  document.dispatchEvent(new Event('settings:refresh'));
 }
 
 function syncMinimalModeSetting() {
@@ -1983,6 +1940,11 @@ async function canAutostartCameraWithoutPrompt() {
 }
 
 function updateMobileCameraState() {
+  const sceneVisible=Boolean((state.cameraActive || state.cameraStarting) && !state.cameraGalleryDeferred && !state.mobileSettingsOpen);
+  if(state.nativeSceneVisible!==sceneVisible) {
+    state.nativeSceneVisible=sceneVisible;
+    getNativeBridge()?.setCameraSceneVisible?.({visible:sceneVisible}).catch(()=>{});
+  }
   const mobile = isMobileView();
   const cameraSupported = Boolean(isNativeCameraAvailable() || navigator.mediaDevices?.getUserMedia);
   const canOpen = mobile
@@ -2004,7 +1966,7 @@ function updateMobileCameraState() {
   startCameraButton.disabled = !canOpen;
   capturePhotoButton.disabled = !mobile || !cameraControlsActive || state.cameraStopping;
   cameraCaptureButton.disabled = !mobile || !cameraControlsActive || state.cameraStopping;
-  cameraPreviewGalleryButton.disabled = !mobile || !cameraControlsActive || state.cameraStopping;
+  cameraPreviewGalleryButton.disabled = !mobile || (!cameraControlsActive && !state.videoMode) || state.cameraStopping;
   cameraFlashToggleButton.disabled = !mobile || !cameraControlsActive;
   cameraFacingToggleButton.disabled = !mobile || !cameraControlsActive;
   cameraCropToggleButton.disabled = !mobile || !cameraControlsActive;
@@ -2012,6 +1974,9 @@ function updateMobileCameraState() {
   cameraSettingsButton.disabled = !mobile || !cameraControlsActive;
   cameraLookSelect.disabled = !mobile || lookSelect.disabled;
   cameraLookSelect.value = lookSelect.value;
+  document.body.classList.toggle('video-mode-active',state.videoMode);
+  updateVideoIndicator();
+  doubleExposure?.layout();
   cameraPresetLabel.textContent = state.cameraStopping
     ? "Closing camera..."
     : state.videoCaptureInProgress
@@ -2052,35 +2017,29 @@ function updateMobileCameraState() {
     mobile && !state.cameraActive && !state.cameraStarting && !state.cameraStopping && state.mobileSettingsOpen
   );
   if (!mobile || !state.cameraActive) {
+    quickCameraSettings?.close();
     setCameraGalleryPeek(false);
     setCameraListOpen(false);
     setFavoriteCameraDrawerOpen(false);
   }
   syncCameraListSelection();
-  syncCameraDeviceOverlay(useBnwOverlay);
   updateCameraFlashState();
   updateCameraCropButton();
   updateCameraCaptureLock();
   syncNativeLevelGuide();
+  syncGalleryOrientation();
+  setViewfinderExpanded(quickCameraSettings?.isOpen() || state.videoMode || state.viewfinderExpandedPreferred, { remember: false });
+  syncScreenBrightness();
 }
 
-function syncCameraDeviceOverlay(useBnwOverlay) {
-  const nextSrc = CAMERA_OVERLAY_SOURCES[getCameraOverlayKey(useBnwOverlay)] ?? CAMERA_OVERLAY_SOURCES.quicksnap;
-  if (cameraDeviceOverlay && !cameraDeviceOverlay.src.endsWith(nextSrc.replace("./", ""))) {
-    cameraDeviceOverlay.src = nextSrc;
-    scheduleNativePreviewRectUpdate();
-  }
+function syncScreenBrightness() {
+  const brightness = document.visibilityState==='visible' ? 1 : -1;
+  if (state.screenBrightness === brightness) return;
+  state.screenBrightness = brightness;
+  setNativeScreenBrightness(brightness);
 }
 
-function getCameraOverlayKey(useBnwOverlay = Boolean(state.filterMap.get(lookSelect.value)?.isBnw)) {
-  if (state.minimalMode) {
-    return "minimal";
-  }
-  if (state.randomCameraEnabled) {
-    return "random";
-  }
-  return CAMERA_OVERLAY_BY_FILENAME[lookSelect.value] ?? (useBnwOverlay ? "bnw" : "quicksnap");
-}
+function getCameraOverlayKey() { return 'flat'; }
 
 function updateCameraCaptureLock() {
   const locked = state.cameraCaptureInProgress || state.gifCaptureInProgress || state.videoCaptureInProgress;
@@ -2095,15 +2054,38 @@ function setupNativeHardwareShutter() {
   if (!nativeBridge) {
     return;
   }
-  setupNativeSpektraPendingPreviewListener(nativeBridge);
   setupNativePhotoSaveCompleteListener(nativeBridge);
 
   if (!state.nativeHardwareShutterReady) {
     state.nativeHardwareShutterReady = true;
+    nativeBridge.addListener?.('nativeAmbientLight', event => {
+      const lux = Math.max(0, Number(event?.lux) || 0);
+      const factor = .6;
+      document.body.style.setProperty('--camera-case-brightness', String(factor));
+    });
     const listenerPromise = nativeBridge.addListener?.("hardwareShutter", (event) => {
       debugEvent("hardware-shutter", event ?? { source: "volume" });
       const phase = event?.phase ?? "press";
       const source = event?.source ?? "unknown";
+      if (phase === "navigate") {
+        returnToCameraFromHardware();
+        return;
+      }
+      const redButton = source === "programmableKey" || source === "jellyProgrammableButtonIntent";
+      if (redButton && state.hardwareReturnGesture) {
+        if (phase === "up" || phase === "cancel") state.hardwareReturnGesture = false;
+        return;
+      }
+      if (redButton && (!document.body.classList.contains("camera-mode-active")
+          || overlayBrowser?.isOpen() || cameraSamplePicker
+          || state.mobileSettingsOpen || state.cameraGalleryDeferred || state.selectedGalleryItem
+          || state.cameraListOpen || state.favoriteCameraDrawerOpen)) {
+        if (phase === "down" || phase === "press") {
+          state.hardwareReturnGesture = phase === "down";
+          returnToCameraFromHardware();
+        }
+        return;
+      }
       const accepted = phase === "down"
         ? beginHardwareShutterLongPress(source)
         : phase === "up"
@@ -2147,6 +2129,11 @@ function setupNativeHardwareShutter() {
   if (!state.nativeHardwareZoomListenerReady) {
     state.nativeHardwareZoomListenerReady = true;
     const zoomListenerPromise = nativeBridge.addListener?.("hardwareZoom", (event) => {
+      if (event?.announce) {
+        state.zoomAnnouncementPending = true;
+        announceZoomLevel();
+        return;
+      }
       const changed = toggleCameraCropMode({ source: `hardware:${event?.source ?? "volumeUp"}` });
       debugEvent("hardware-zoom", {
         ...(event ?? {}),
@@ -2163,6 +2150,7 @@ function setupNativeHardwareShutter() {
   if (!state.nativeAppResumeListenerReady) {
     state.nativeAppResumeListenerReady = true;
     const resumeListenerPromise = nativeBridge.addListener?.("nativeAppResumed", (event) => {
+      if(event?.fromBackground===false)return;
       debugEvent("native-app:resumed", event ?? {});
       if (getNativePlatform() === "android" && event?.cameraActive === false) {
         resetStaleNativeCameraState("native-resume");
@@ -2183,152 +2171,6 @@ function setupNativeHardwareShutter() {
       }
       refreshNativeHardwareShutterDebug().catch(() => {});
     })
-    .catch((error) => console.error(error));
-}
-
-async function setupNativeCloudSyncSettings() {
-  const nativeBridge = getNativeBridge();
-  if (getNativePlatform() !== "android" || !nativeBridge?.getCloudSyncStatus) {
-    return;
-  }
-  const inputs = [cloudSyncBucketInput, cloudSyncRegionInput, cloudSyncPrefixInput,
-    cloudSyncAccessKeyInput, cloudSyncSessionTokenInput, cloudSyncSecretKeyInput];
-  const before = inputs.map(input => input.value);
-  const enabledBefore = cloudSyncEnabledToggle.checked;
-  try {
-    const status = await nativeBridge.getCloudSyncStatus();
-    if (inputs.some((input, index) => input.value !== before[index])
-      || cloudSyncEnabledToggle.checked !== enabledBefore) {
-      updateCloudSyncStatus(status);
-      return;
-    }
-    cloudSyncEnabledToggle.checked = Boolean(status?.enabled);
-    cloudSyncBucketInput.value = status?.bucket ?? "konrad-photo-portfolio-082237395700-eu-west-3-an";
-    cloudSyncRegionInput.value = status?.region ?? "eu-west-3";
-    cloudSyncPrefixInput.value = status?.prefix ?? "albums/KONO CAM/";
-    cloudSyncAccessKeyInput.value = status?.accessKey ?? "";
-    cloudSyncSessionTokenInput.value = "";
-    cloudSyncSessionTokenInput.placeholder = status?.hasSessionToken ? "Stored securely; leave blank to keep" : "Optional";
-    cloudSyncSecretKeyInput.value = "";
-    cloudSyncSecretKeyInput.placeholder = status?.hasSecret ? "Stored securely; leave blank to keep" : "Required";
-    cloudSyncSessionTokenInput.value = "";
-    cloudSyncSessionTokenInput.placeholder = status?.hasSessionToken ? "Stored securely; leave blank to keep" : "Optional";
-    updateCloudSyncStatus(status);
-  } catch (error) {
-    console.error(error);
-    if (cloudSyncStatus) cloudSyncStatus.textContent = "Cloud sync status is unavailable.";
-  }
-}
-
-async function saveNativeCloudSyncSettings() {
-  const nativeBridge = getNativeBridge();
-  if (getNativePlatform() !== "android" || !nativeBridge?.configureCloudSync) {
-    return;
-  }
-  cloudSyncSaveButton.disabled = true;
-  try {
-    const status = await nativeBridge.configureCloudSync({
-      enabled: cloudSyncEnabledToggle.checked,
-      bucket: cloudSyncBucketInput.value.trim(),
-      region: cloudSyncRegionInput.value.trim() || "eu-west-3",
-      prefix: cloudSyncPrefixInput.value.trim() || "albums/KONO CAM/",
-      accessKey: cloudSyncAccessKeyInput.value.trim(),
-      secretKey: cloudSyncSecretKeyInput.value,
-      sessionToken: cloudSyncSessionTokenInput.value.trim(),
-    });
-    cloudSyncSecretKeyInput.value = "";
-    cloudSyncSecretKeyInput.placeholder = status?.hasSecret ? "Stored securely; leave blank to keep" : "Required";
-    updateCloudSyncStatus(status);
-    setStatus(status?.configured && status?.enabled ? "Cloud sync enabled." : "Cloud settings saved.");
-  } catch (error) {
-    console.error(error);
-    setStatus(`Cloud settings failed: ${error?.message ?? error}`);
-  } finally {
-    cloudSyncSaveButton.disabled = false;
-  }
-}
-
-function updateCloudSyncStatus(status) {
-  updateGalleryCloudSyncProgress(status);
-  if (!cloudSyncStatus) return;
-  if (!status?.enabled) {
-    cloudSyncStatus.textContent = `Cloud sync is off. ${Number(status?.queued ?? 0)} photo(s) waiting.`;
-    return;
-  }
-  const lastError = status?.lastError ? ` Last error: ${status.lastError}` : "";
-  cloudSyncStatus.textContent = `${Number(status?.queued ?? 0)} photo(s) waiting. Upload mode: ${status?.mode ?? "camera"}.${lastError}`;
-}
-
-let nativeCloudSyncPollTimer = 0;
-let nativeCloudSyncPollInFlight = false;
-
-function updateGalleryCloudSyncProgress(status) {
-  if (!galleryCloudSyncProgress || getNativePlatform() !== "android") return;
-  const queued = Math.max(0, Number(status?.queued ?? 0));
-  const completed = Math.max(0, Number(status?.uploadCompleted ?? 0));
-  const total = Math.max(queued, Number(status?.uploadTotal ?? 0));
-  const uploading = Boolean(status?.uploading) && total > 0;
-  let message = "Cloud backup up to date";
-  let visualState = "idle";
-
-  if (!status?.enabled) {
-    message = queued > 0 ? `Cloud backup off · ${queued} image${queued === 1 ? "" : "s"} waiting` : "Cloud backup off";
-  } else if (!status?.configured) {
-    message = `Cloud setup required${queued > 0 ? ` · ${queued} image${queued === 1 ? "" : "s"} waiting` : ""}`;
-    visualState = "error";
-  } else if (status?.lastError) {
-    message = `Upload paused · ${queued} image${queued === 1 ? "" : "s"} waiting`;
-    visualState = "error";
-  } else if (uploading) {
-    const current = Math.min(total, completed + 1);
-    message = `Uploading ${current}/${total} images`;
-    visualState = "uploading";
-  } else if (queued > 0) {
-    message = status?.mode === "camera"
-      ? `${queued} image${queued === 1 ? "" : "s"} waiting · uploads paused while shooting`
-      : `Waiting to upload ${queued} image${queued === 1 ? "" : "s"}`;
-  }
-
-  galleryCloudSyncProgress.hidden = false;
-  galleryCloudSyncProgress.dataset.state = visualState;
-  galleryCloudSyncProgress.textContent = message;
-}
-
-async function pollNativeCloudSyncProgress() {
-  if (nativeCloudSyncPollInFlight || document.hidden || !isGallerySurfaceVisible()) return;
-  const nativeBridge = getNativeBridge();
-  if (getNativePlatform() !== "android" || !nativeBridge?.getCloudSyncStatus) return;
-  nativeCloudSyncPollInFlight = true;
-  try {
-    updateCloudSyncStatus(await nativeBridge.getCloudSyncStatus());
-  } catch (error) {
-    console.error(error);
-  } finally {
-    nativeCloudSyncPollInFlight = false;
-  }
-}
-
-function startNativeCloudSyncProgressPolling() {
-  if (getNativePlatform() !== "android" || nativeCloudSyncPollTimer) return;
-  pollNativeCloudSyncProgress().catch((error) => console.error(error));
-  nativeCloudSyncPollTimer = window.setInterval(() => {
-    pollNativeCloudSyncProgress().catch((error) => console.error(error));
-  }, 1000);
-}
-
-function stopNativeCloudSyncProgressPolling() {
-  if (!nativeCloudSyncPollTimer) return;
-  window.clearInterval(nativeCloudSyncPollTimer);
-  nativeCloudSyncPollTimer = 0;
-}
-
-function setNativeCloudSyncMode(mode) {
-  const nativeBridge = getNativeBridge();
-  if (getNativePlatform() !== "android" || !nativeBridge?.setCloudSyncMode) return;
-  if (mode === "gallery") startNativeCloudSyncProgressPolling();
-  else stopNativeCloudSyncProgressPolling();
-  nativeBridge.setCloudSyncMode({ mode })
-    .then(updateCloudSyncStatus)
     .catch((error) => console.error(error));
 }
 
@@ -2384,25 +2226,16 @@ function syncHardwareShutterDebugCode() {
   hardwareShutterDebugCode.textContent = `Red button: ${nativeCode} | ${captureCode}`;
 }
 
-function setupNativeSpektraPendingPreviewListener(nativeBridge = getNativeBridge()) {
-  if (getNativePlatform() === "android" || !nativeBridge || state.nativeSpektraPendingListenerReady) {
-    return;
-  }
-  state.nativeSpektraPendingListenerReady = true;
-  const listenerPromise = nativeBridge.addListener?.("nativeSpektraPendingPreview", (event) => {
-    upsertPendingSpektraGalleryItem(event ?? {});
-  });
-  listenerPromise?.catch?.((error) => {
-    state.nativeSpektraPendingListenerReady = false;
-    console.error(error);
-  });
-}
+
 
 function setupNativePhotoSaveCompleteListener(nativeBridge = getNativeBridge()) {
   if (!nativeBridge || state.nativePhotoSaveListenerReady) {
     return;
   }
   state.nativePhotoSaveListenerReady = true;
+  if (getNativePlatform() === "android") {
+    ensureNativePhotoDurableListener(nativeBridge).catch((error) => console.warn(error));
+  }
   const listenerPromise = nativeBridge.addListener?.("nativePhotoSaveComplete", (event) => {
     const details = event ?? {};
     debugEvent("native-photo-save:complete", details);
@@ -2428,9 +2261,17 @@ function setupNativePhotoSaveCompleteListener(nativeBridge = getNativeBridge()) 
     });
   }
 
+  if (!state.nativePhotoExposureListenerReady) {
+    state.nativePhotoExposureListenerReady = true;
+    nativeBridge.addListener?.("nativePhotoExposureStarted", () => {
+      document.dispatchEvent(new CustomEvent('kono:photo-exposed'));
+    })?.catch?.(() => { state.nativePhotoExposureListenerReady = false; });
+  }
+
   if (!state.nativePhotoRecoveryListenerReady) {
     state.nativePhotoRecoveryListenerReady = true;
     const recoveryListenerPromise = nativeBridge.addListener?.("nativePhotoRecoveryComplete", (event) => {
+      receiveDoubleExposure(event);
       const item = event?.item ? normalizeNativeGalleryItem(event.item) : null;
       if (item) {
         insertGalleryItemAtFront(item);
@@ -2452,46 +2293,97 @@ function setupNativePhotoSaveCompleteListener(nativeBridge = getNativeBridge()) 
   }
 }
 
+function ensureNativePhotoDurableListener(nativeBridge) {
+  if (!state.nativePhotoDurableListenerPromise) {
+    state.nativePhotoDurableListenerPromise = Promise.resolve(
+      nativeBridge.addListener("nativePhotoDurable", (event) => {
+        const capture = state.nativePhotoDevelopments.get(event?.requestId);
+        if (!capture) return;
+        debugEvent("native-photo:durable", event);
+        capture.onDurable(event);
+      }),
+    ).catch((error) => {
+      state.nativePhotoDurableListenerPromise = null;
+      throw error;
+    });
+  }
+  return state.nativePhotoDurableListenerPromise;
+}
+
+async function captureNativePhotoStackRequest(nativeBridge, payload, onDurable) {
+  if (getNativePlatform() !== "android") return nativeBridge.captureAndSavePhotoStack(payload);
+  // Register before sending the request. Older bridges simply resolve after saving.
+  try {
+    await ensureNativePhotoDurableListener(nativeBridge);
+  } catch (error) {
+    console.warn("Capture pipelining unavailable; using serial capture.", error);
+  }
+  const requestId = `shot-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const pair = Boolean(doubleExposure?.enabled());
+  state.nativePhotoDevelopments.set(requestId, { onDurable: event => {if(!pair)onDurable(event);} });
+  try {
+    const result = await nativeBridge.captureAndSavePhotoStack({ ...payload, requestId,
+      ...(pair ? {doubleExposure:true,doubleExposureCamera:lookSelect.value} : {})});
+    await receiveDoubleExposure(result);
+    return result;
+  } finally {
+    state.nativePhotoDevelopments.delete(requestId);
+    drainPendingCameraCaptures();
+  }
+}
+
+async function receiveDoubleExposure(result) {
+  if(!result?.doubleExposure && !result?.doubleExposureError)return;
+  if(result.doubleExposure?.item){
+    insertGalleryItemAtFront(normalizeNativeGalleryItem(result.doubleExposure.item));
+    requestGalleryRender('double-exposure-complete');
+  }
+  if(result.doubleExposureError)console.error('Double exposure recovery pending',result.doubleExposureError);
+  await doubleExposure?.refresh();
+}
+
 function syncNativeLevelGuide() {
   const nativeBridge = getNativeBridge();
   if (!nativeBridge?.startLevelGuide || !nativeBridge?.stopLevelGuide) {
     return;
   }
 
-  const shouldRun = isMobileView() && state.cameraActive && !state.cameraGalleryDeferred && state.levelGuideEnabled;
-  if (shouldRun && !state.levelGuideActive) {
+  const visual = state.visualLevelEnabled && state.viewfinderExpanded && !quickCameraSettings?.isOpen() && !document.hidden;
+  const shouldRun = isMobileView() && state.cameraActive && !state.cameraGalleryDeferred && !document.hidden && (state.levelGuideEnabled || visual);
+  if (!visual || !shouldRun) visualLevelGuide.hidden = true;
+  const options = {zone:state.levelZone,hapticEnabled:state.levelGuideEnabled,
+    visualEnabled:visual,visualClickEnabled:visual && state.visualLevelClickEnabled};
+  const config = JSON.stringify(options);
+  if (shouldRun && (!state.levelGuideActive || config !== levelGuideConfig)) {
     state.levelGuideActive = true;
-    nativeBridge.startLevelGuide({ zone: state.levelZone }).catch((error) => {
+    levelGuideConfig = config;
+    visualLevelListener ??= Promise.resolve(nativeBridge.addListener('nativeLevelGuide', event => {
+      if (!state.visualLevelEnabled || !state.viewfinderExpanded || !state.cameraActive || state.cameraGalleryDeferred || document.hidden) {
+        visualLevelGuide.hidden = true;return;
+      }
+      visualLevelGuide.hidden = Boolean(event.nativeRendered) || !event.valid;
+      if (!Number.isFinite(event.orientation) || !Number.isFinite(event.tilt)) return;
+      visualLevelGuide.style.setProperty('--level-orientation', `${event.orientation}deg`);
+      visualLevelGuide.style.setProperty('--level-tilt', `${event.tilt}deg`);
+      visualLevelGuide.classList.toggle('is-level', Boolean(event.red));
+    })).catch(error=>{visualLevelListener=undefined;console.error(error);throw error;});
+    Promise.resolve(visualLevelListener).then(()=> {
+      if (!state.levelGuideActive || levelGuideConfig !== config || document.hidden) return;
+      return nativeBridge.startLevelGuide(options);
+    }).catch((error) => {
       console.error(error);
       state.levelGuideActive = false;
+      levelGuideConfig = '';
       setStatus("Haptic level guide is unavailable on this device.");
     });
   } else if (!shouldRun && state.levelGuideActive) {
     state.levelGuideActive = false;
+    levelGuideConfig = '';
     nativeBridge.stopLevelGuide().catch((error) => console.error(error));
   }
 }
 
-async function ensureSpektraProfileLoaded() {
-  if (state.spektraProfile) {
-    return state.spektraProfile;
-  }
-  if (!state.spektraProfilePromise) {
-    state.spektraProfilePromise = loadSpektraProfile(SPEKTRA_PROFILE_PATH)
-      .then((profile) => {
-        state.spektraProfile = profile;
-        return profile;
-      })
-      .catch((error) => {
-        console.error(error);
-        return null;
-      })
-      .finally(() => {
-        state.spektraProfilePromise = null;
-      });
-  }
-  return state.spektraProfilePromise;
-}
+
 
 function queueMobileCameraAutostart() {
   if (!isMobileView() || state.cameraAutostartAttempted || lookSelect.disabled) {
@@ -2546,6 +2438,9 @@ async function waitForCameraStop() {
 }
 
 function prepareCameraModeForLifecycle(reason = "lifecycle") {
+  stylePreviewBrowser?.close();
+  cameraBrowser?.close();overlayBrowser?.close();cameraNavigation?.cancel();
+  clearCameraSamplePicker();cameraSamples?.setActive(false);
   if (!isMobileView()) {
     return;
   }
@@ -2607,6 +2502,11 @@ function resetStaleNativeCameraState(reason) {
 }
 
 function resetMobileTransitionState(options = {}) {
+  if (!options.preserveGalleryTransform) {
+    state.cameraOrientationSettleToken += 1;
+    state.cameraOrientationSettling = false;
+    document.body.classList.remove("gallery-return-rotated");
+  }
   clearCameraGalleryTransitionTimer();
   clearCameraGalleryStopTimer();
   const preserveGallerySwipe = Boolean(options.preserveGalleryTransform && state.gallerySwipe.prewarmStarted);
@@ -2745,6 +2645,7 @@ async function startCamera(options = {}) {
   }
 
   const startToken = ++state.cameraStartToken;
+  if (!options.preserveGalleryTransition) state.galleryOrientationRequested = false;
   state.cameraStarting = true;
   state.cameraForceOpenUntilStarted = true;
   state.restoreCameraOnResume = true;
@@ -2804,6 +2705,8 @@ async function startCamera(options = {}) {
     setStatus("Camera ready. Live preview uses the selected preset.");
     preloadGalleryInBackground("web-camera-ready");
     warmCaptureAssets(lookSelect.value, "web-camera-ready");
+    state.zoomAnnouncementPending = true;
+    announceZoomLevel();
   } catch (error) {
     console.error(error);
     if (error?.name === "NotAllowedError" || error?.name === "SecurityError") {
@@ -2844,7 +2747,9 @@ async function startNativeCamera(startToken = state.cameraStartToken) {
     emptyState.style.display = "none";
     updateMobileCameraState();
     await waitForNextPaint();
+    syncMonochromePreviewSetting();
     const result = await withTimeout(nativeBridge.startCamera({
+        highestQuality: captureQualityForZoom(state.highestQuality,state.cameraCropModeIndex,state.highQualityZoom),
         facingMode: state.cameraFacingMode,
         flashEnabled: state.cameraFlashEnabled,
         cropFactor: getCameraCropFactor(),
@@ -2894,6 +2799,7 @@ async function startNativeCamera(startToken = state.cameraStartToken) {
       : "Native camera ready. Captures use iPhone camera APIs.");
     preloadGalleryInBackground("native-camera-ready");
     warmCaptureAssets(lookSelect.value, "native-camera-ready");
+    announceZoomLevel();
   } catch (error) {
     console.error(error);
     if (state.cameraStartToken !== startToken) {
@@ -2982,7 +2888,7 @@ function stopCamera(options = {}) {
     updateMobileCameraState();
     return;
   }
-  if (state.cameraCaptureInProgress) {
+  if (state.cameraCaptureInProgress || (state.cameraPendingCaptureCount > 0 && !options.force)) {
     state.pendingCameraStopOptions = { ...options };
     setStatus("Finishing capture before closing camera.");
     updateMobileCameraState();
@@ -2990,6 +2896,8 @@ function stopCamera(options = {}) {
   }
 
   stopLiveCameraRender();
+  setViewfinderExpanded(false, { remember: false });
+  state.galleryOrientationRequested = !options.keepCameraMode && !options.settings;
   resetMobileTransitionState({ closeDrawers: true, resetNativePreviewOffset: true });
   resetNativePreviewOffsetNow();
   if (state.nativePreviewRectFrame) {
@@ -3074,8 +2982,7 @@ function getCameraShellViewportRect() {
 }
 
 function getNativeCameraOverlayPath() {
-  const key = getCameraOverlayKey();
-  return CAMERA_OVERLAY_SOURCES[key] ?? CAMERA_OVERLAY_SOURCES.quicksnap;
+  return "";
 }
 
 function getViewportRectFromDomRect(rect) {
@@ -3086,7 +2993,7 @@ function getViewportRectFromDomRect(rect) {
     width: Math.round(rect.width * scale),
     height: Math.round(rect.height * scale),
   };
-  const minSide = Math.round(80 * scale);
+  const minSide = Math.round((adaptiveShellEnabled() ? 12 : 80) * scale);
   const viewportWidth = Math.round(window.innerWidth * scale);
   const viewportHeight = Math.round(window.innerHeight * scale);
   const valid = viewportRect.width >= minSide
@@ -3123,7 +3030,11 @@ function scheduleNativePreviewRectUpdate() {
     }
 
     state.nativePreviewRectInFlight = true;
+    document.body.classList.toggle("roma-viewfinder", !state.videoMode && lookSelect.value === "camera-25");
+    document.body.classList.toggle("square-viewfinder", !state.videoMode && lookSelect.value === "camera-46");
     nativeBridge.setPreviewRect({
+      squarePreview: !state.videoMode && lookSelect.value === "camera-46",
+      previewAspect: state.videoMode ? 9/16 : lookSelect.value === "camera-25" ? 0.42553192 : 0,
       previewRect: getCameraPreviewViewportRect(),
       shellRect: getCameraShellViewportRect(),
       overlayPath: getNativeCameraOverlayPath(),
@@ -3157,12 +3068,13 @@ function resyncNativeCameraPreview(reason = "unknown") {
   scheduleNativePreviewRectUpdate();
 }
 
-function scheduleNativePreviewOffsetUpdate(y = 0) {
+function scheduleNativePreviewOffsetUpdate(y = 0, x = 0) {
   const nativeBridge = getNativeBridge();
   if (!state.nativeCameraActive || !nativeBridge?.setPreviewOffset) {
     return;
   }
   state.nativePreviewOffsetY = Math.round(Number(y || 0) * 2) / 2;
+  state.nativePreviewOffsetX = Math.round(Number(x || 0) * 2) / 2;
   if (state.nativePreviewOffsetFrame) {
     return;
   }
@@ -3176,20 +3088,22 @@ function scheduleNativePreviewOffsetUpdate(y = 0) {
       return;
     }
     const nextY = state.nativePreviewOffsetY;
-    if (state.nativePreviewOffsetSentY !== null && Math.abs(state.nativePreviewOffsetSentY - nextY) < 0.5) {
+    const nextX=state.nativePreviewOffsetX;
+    if (state.nativePreviewOffsetSentY !== null && Math.abs(state.nativePreviewOffsetSentY - nextY) < 0.5 && Math.abs((state.nativePreviewOffsetSentX||0)-nextX)<.5) {
       return;
     }
     state.nativePreviewOffsetInFlight = true;
-    nativeBridge.setPreviewOffset({ y: nextY })
+    nativeBridge.setPreviewOffset({ y: nextY, x:nextX })
       .catch((error) => {
         console.error(error);
         debugEvent("native-preview-offset:error", { message: error?.message ?? String(error) });
       })
       .finally(() => {
         state.nativePreviewOffsetSentY = nextY;
+        state.nativePreviewOffsetSentX = nextX;
         state.nativePreviewOffsetInFlight = false;
-        if (state.nativePreviewOffsetY !== nextY) {
-          scheduleNativePreviewOffsetUpdate(state.nativePreviewOffsetY);
+        if (state.nativePreviewOffsetY !== nextY || state.nativePreviewOffsetX!==nextX) {
+          scheduleNativePreviewOffsetUpdate(state.nativePreviewOffsetY,state.nativePreviewOffsetX);
         }
       });
   });
@@ -3202,6 +3116,7 @@ function resetNativePreviewOffsetNow() {
     state.nativePreviewOffsetFrame = 0;
   }
   state.nativePreviewOffsetY = 0;
+  state.nativePreviewOffsetX = 0;state.nativePreviewOffsetSentX=null;
   state.nativePreviewOffsetSentY = null;
   if (!state.nativeCameraActive) {
     return;
@@ -3223,6 +3138,7 @@ function cancelNativePreviewOffsetAnimation() {
 function animateNativePreviewOffsetTo(targetY = 0, durationMs = 220) {
   cancelNativePreviewOffsetAnimation();
   const startY = state.nativePreviewOffsetY || 0;
+  const startX=state.nativePreviewOffsetX||0;
   const startedAt = performance.now();
   const duration = Math.max(1, durationMs);
 
@@ -3230,7 +3146,7 @@ function animateNativePreviewOffsetTo(targetY = 0, durationMs = 220) {
     const progress = Math.min(1, (now - startedAt) / duration);
     const eased = 1 - Math.pow(1 - progress, 3);
     const y = startY + (targetY - startY) * eased;
-    scheduleNativePreviewOffsetUpdate(y);
+    scheduleNativePreviewOffsetUpdate(y,startX*(1-eased));
     if (progress < 1) {
       state.nativePreviewOffsetAnimationFrame = window.requestAnimationFrame(step);
       return;
@@ -3375,20 +3291,43 @@ async function saveCurrentCameraFrame() {
   }
 
   const startedAt = performance.now();
+  quickCameraSettings?.close();
   state.cameraCaptureInProgress = true;
+  state.cameraLastShotAt = startedAt;
+  const acquisitionId = ++state.cameraAcquisitionSequence;
+  const shotRollId=readFilmRoll(localStorage)?.id;
+  let counterPreviewed = false;
+  const previewCounter = () => {
+    if (counterPreviewed) return;
+    counterPreviewed = true;
+    document.dispatchEvent(new CustomEvent('kono:film-counter-exposure', {
+      detail: {id: acquisitionId, rollId: shotRollId, remaining: Math.max(0, (readFilmRoll(localStorage)?.remaining ?? 0) - 1)},
+    }));
+  };
+  document.addEventListener('kono:photo-exposed', previewCounter);
   updateMobileCameraState();
   primeGalleryDuringCapture("camera-capture");
+  let acquisitionReleased = false;
+  const releaseAcquisition = event => {
+    if (event?.captureId) commitFilmShot(event.captureId, shotRollId);
+    if (acquisitionReleased) return;
+    acquisitionReleased = true;
+    document.removeEventListener('kono:photo-exposed', previewCounter);
+    if (state.cameraAcquisitionSequence === acquisitionId) finishCameraAcquisition();
+  };
   try {
     const shotFilterFilename = await resolveShotFilterFilename();
 
     const selected = state.filterMap.get(shotFilterFilename);
     rerollOverlaySelections();
     if (state.nativeCameraActive) {
-      const nativeResult = await captureAndSaveNativePhotoStack(shotFilterFilename, selected);
-      if (nativeResult?.failedSpektra || nativeResult?.failedComplexLayout || nativeResult?.failedNativeCapture) {
+      const nativeResult = await captureAndSaveNativePhotoStack(shotFilterFilename, selected, releaseAcquisition);
+      if (nativeResult?.failedComplexLayout || nativeResult?.failedNativeCapture) {
+        doubleExposure?.captureFailed();
         return false;
       }
       if (nativeResult?.item) {
+        commitFilmShot(nativeResult.item.captureId || nativeResult.item.filename || nativeResult.item.id,shotRollId);
         if (!nativeResult.galleryInserted) {
           insertGalleryItemAtFront(nativeResult.item);
           requestGalleryRender("native-capture-insert");
@@ -3432,14 +3371,19 @@ async function saveCurrentCameraFrame() {
       cameraName: selected?.name ?? "camera",
       intensity: intensitySlider.value,
       effects: cloneEffectsState(state.effects),
-      importedEffects: cloneImportedEffectsState(state.importedEffects),
       overlaySelections: cloneOverlaySelections(state.overlaySelections),
       captureOrientation,
       halfSizeSave: state.halfSizeSave,
+      highestQuality: captureQualityForZoom(state.highestQuality,state.cameraCropModeIndex,state.highQualityZoom),
+      singleUseLabEnabled: state.singleUseLabEnabled,
       enqueuedAt: performance.now(),
+      focusSoftnessEnabled: state.focusSoftnessEnabled,
+      focusSoftnessPercent: getCameraFocusSoftnessPercent(),
+      darkGrainEnabled:state.darkGrainEnabled,
     });
     if (!queued) {
       const nativeSaved = await saveBlobToNativePhotoLibrary(rawBlob, filename);
+      if(nativeSaved)commitFilmShot(filename,shotRollId);
       setStatus(nativeSaved
         ? "The processing queue was full, so the raw frame was saved to Photos."
         : "The processing queue filled before this frame could be saved.");
@@ -3448,6 +3392,7 @@ async function saveCurrentCameraFrame() {
     state.debug.captureCount += 1;
     state.debug.lastCaptureMs = performance.now() - startedAt;
     state.debug.lastCaptureBytes = rawBlob.size ?? 0;
+    commitFilmShot(filename,shotRollId);
     debugEvent("capture", {
       camera: selected?.name ?? shotFilterFilename,
       native: state.nativeCameraActive,
@@ -3458,8 +3403,21 @@ async function saveCurrentCameraFrame() {
     setStatus(`Captured ${selected?.name ?? "camera"} frame. Processing save in background.`);
     return true;
   } finally {
+    releaseAcquisition();
+    document.dispatchEvent(new CustomEvent('kono:film-counter-settled', {detail: {id: acquisitionId}}));
+  }
+}
+
+function finishCameraAcquisition() {
     state.cameraCaptureInProgress = false;
     const pendingStopOptions = state.pendingCameraStopOptions;
+    if (pendingStopOptions && state.cameraPendingCaptureCount > 0
+        && state.cameraActive && document.visibilityState === "visible"
+        && !state.cameraGalleryDeferred) {
+      updateMobileCameraState();
+      drainPendingCameraCaptures();
+      return;
+    }
     state.pendingCameraStopOptions = null;
     updateMobileCameraState();
     if (pendingStopOptions?.deferredGallery && state.cameraActive) {
@@ -3479,10 +3437,11 @@ async function saveCurrentCameraFrame() {
     } else {
       drainPendingCameraCaptures();
     }
-  }
 }
 
 function requestCameraCapture(options = {}) {
+  if(state.videoMode){handleVideoGesture(false).catch(console.error);return true;}
+  if(doubleExposure?.enabled() && !doubleExposure.ready())return false;
   if (state.gifCaptureInProgress || state.videoCaptureInProgress) {
     debugEvent("capture:ignored", {
       source: options.source ?? "button",
@@ -3518,7 +3477,7 @@ function requestCameraCapture(options = {}) {
     return false;
   }
 
-  if (state.cameraCaptureInProgress) {
+  if (state.cameraCaptureInProgress || state.cameraPendingCaptureCount > 0) {
     if (state.cameraPendingCaptureCount >= MAX_PENDING_SHUTTER_CAPTURES) {
       debugEvent("capture:queue-full", {
         source: options.source ?? "button",
@@ -3534,6 +3493,7 @@ function requestCameraCapture(options = {}) {
     });
     setStatus(`Queued shot ${state.cameraPendingCaptureCount}.`);
     updateMobileCameraState();
+    drainPendingCameraCaptures();
     return true;
   }
 
@@ -3549,6 +3509,9 @@ function requestCameraCapture(options = {}) {
 function drainPendingCameraCaptures() {
   if (
     !state.cameraActive ||
+    document.visibilityState !== "visible" ||
+    state.cameraGalleryDeferred ||
+    isCameraSaveBackpressured() ||
     state.cameraCaptureInProgress ||
     state.cameraPendingCaptureCount <= 0 ||
     state.cameraPendingDrainScheduled
@@ -3560,7 +3523,7 @@ function drainPendingCameraCaptures() {
   debugEvent("capture:queued-drain-scheduled", { pending: state.cameraPendingCaptureCount });
   window.setTimeout(() => {
     state.cameraPendingDrainScheduled = false;
-    if (!state.cameraActive) {
+    if (!state.cameraActive || document.visibilityState !== "visible" || state.cameraGalleryDeferred) {
       debugEvent("capture:queued-cancelled", {
         reason: "camera-inactive",
         pending: state.cameraPendingCaptureCount,
@@ -3568,7 +3531,7 @@ function drainPendingCameraCaptures() {
       updateMobileCameraState();
       return;
     }
-    if (state.cameraCaptureInProgress) {
+    if (state.cameraCaptureInProgress || isCameraSaveBackpressured()) {
       drainPendingCameraCaptures();
       return;
     }
@@ -3589,11 +3552,12 @@ function drainPendingCameraCaptures() {
       setStatus("Failed to capture queued camera frame.");
       drainPendingCameraCaptures();
     });
-  }, 120);
+  }, getNativePlatform() === "android" ? 0 : 120);
   updateMobileCameraState();
 }
 
 async function resolveShotFilterFilename() {
+  if(lookSelect.value===DOUBLE_EXPOSURE_CAMERA)return exposureCamera(lookSelect.value,doubleExposure?.pending());
   if (!state.randomCameraEnabled) {
     return lookSelect.value;
   }
@@ -3627,6 +3591,8 @@ async function captureNativeCameraBlob() {
   }
 
   const result = await nativeBridge.capturePhoto({
+    highestQuality: captureQualityForZoom(state.highestQuality,state.cameraCropModeIndex,state.highQualityZoom),
+    defocus:state.defocusEachShot,focusDistance:state.focusDistance,
     flashEnabled: state.cameraFlashEnabled,
     facingMode: state.cameraFacingMode,
   });
@@ -3641,7 +3607,7 @@ async function captureNativeCameraBlob() {
   };
 }
 
-async function captureAndSaveNativePhotoStack(filterFilename, selectedFilter) {
+async function captureAndSaveNativePhotoStack(filterFilename, selectedFilter, onDurable = () => {}) {
   const nativeBridge = getNativeBridge();
   const filter = state.filterMap.get(filterFilename);
   if (
@@ -3649,34 +3615,30 @@ async function captureAndSaveNativePhotoStack(filterFilename, selectedFilter) {
     && isComplexNomoLayoutCamera(filter)
     && (getNativePlatform() !== "android" || isAndroidNativeSimpleLayoutCamera(filter))
   ) {
-    return captureAndSaveNativeSimplePhotoStack(filterFilename, selectedFilter);
+    return captureAndSaveNativeSimplePhotoStack(filterFilename, selectedFilter, onDurable);
   }
-  if (!nativeBridge?.captureAndSavePhotoStack || !isNativeFinalStackSaveEligible(filterFilename, state.effects, state.importedEffects)) {
+  if (!nativeBridge?.captureAndSavePhotoStack || (!doubleExposure?.enabled() && !isNativeFinalStackSaveEligible(filterFilename, state.effects))) {
     return null;
   }
 
-  let pendingGalleryId = "";
   let nativeCaptureStarted = false;
   try {
-    setupNativeSpektraPendingPreviewListener(nativeBridge);
     const lutBytes = await ensureLutBytes(filterFilename);
     if (!lutBytes) {
       return null;
     }
 
-    const spektraEnabled = hasSpektraGrainEnabled(state.importedEffects);
-    pendingGalleryId = spektraEnabled
-      ? `pending-spektra-${Date.now()}-${Math.random().toString(36).slice(2)}`
-      : "";
-    const nativeMaxSide = hasSpektraGrainEnabled(state.importedEffects) || isComplexNomoLayoutCamera(filter)
+    const nativeMaxSide = isComplexNomoLayoutCamera(filter)
       ? Math.min(getCameraSaveMaxSide(), HEAVY_CAMERA_SAVE_MAX_SIDE)
       : getCameraSaveMaxSide();
     const outputSize = getFilterOutputSize(filterFilename, MOBILE_CAPTURE_WIDTH, MOBILE_CAPTURE_HEIGHT, nativeMaxSide);
     const isBnWFamily = selectedFilter?.groupFilename === "BNW";
     const filename = `analoguecam-${selectedFilter?.filename ?? "camera"}-${Date.now()}.jpg`;
     nativeCaptureStarted = true;
-    const result = await nativeBridge.captureAndSavePhotoStack({
-      lutBase64: bytesToBase64(lutBytes),
+    const result = await captureNativePhotoStackRequest(nativeBridge, {
+      highestQuality: captureQualityForZoom(state.highestQuality,state.cameraCropModeIndex,state.highQualityZoom),
+      defocus:state.defocusEachShot,focusDistance:state.focusDistance,
+      lutBase64: getCaptureLutBase64(filterFilename, lutBytes),
       filename,
       cameraName: selectedFilter?.name ?? "camera",
       intensity: isBnWFamily ? 1 : Number(intensitySlider.value) / 100,
@@ -3684,15 +3646,12 @@ async function captureAndSaveNativePhotoStack(filterFilename, selectedFilter) {
       height: outputSize.height,
       cropFactor: getCameraCropFactor(),
       mirrored: state.cameraFacingMode === "user",
-      filter: makeNativeStackFilterPayload(filter),
-      effects: cloneEffectsState(state.effects),
-      importedEffects: cloneImportedEffectsState(state.importedEffects),
+      filter: makeNativeStackFilterPayload(filter,lookSelect.value===DOUBLE_EXPOSURE_CAMERA?false:state.singleUseLabEnabled),
+      effects: cloneEffectsState(lookSelect.value===DOUBLE_EXPOSURE_CAMERA ? getFilterDefaultEffects(filterFilename) : state.effects),
       overlaySelections: cloneOverlaySelections(state.overlaySelections ?? {}),
-      pendingGalleryId,
-    });
+    }, onDurable);
 
     if (!result?.item) {
-      removePendingSpektraGalleryItem(pendingGalleryId);
       return null;
     }
 
@@ -3708,7 +3667,7 @@ async function captureAndSaveNativePhotoStack(filterFilename, selectedFilter) {
       halfSize: Boolean(state.halfSizeSave),
       metrics: result.metrics ?? null,
     });
-    const galleryInserted = replacePendingSpektraGalleryItem(pendingGalleryId, item);
+    const galleryInserted = false;
     return {
       item,
       nativeSaved: Boolean(result.saved),
@@ -3717,17 +3676,12 @@ async function captureAndSaveNativePhotoStack(filterFilename, selectedFilter) {
       galleryInserted,
     };
   } catch (error) {
-    removePendingSpektraGalleryItem(pendingGalleryId);
     console.warn("Native capture stack failed; falling back to queued save.", error);
     debugEvent("native-capture-stack:fallback", {
       camera: selectedFilter?.name ?? filterFilename,
       error: error?.message ?? String(error),
-      spektra: hasSpektraGrainEnabled(state.importedEffects),
     });
-    if (hasSpektraGrainEnabled(state.importedEffects)) {
-      setStatus("Spektra native save failed. Skipped the old JS fallback to avoid a crash.");
-      return { item: null, failedSpektra: true };
-    }
+    
     if (getNativePlatform() === "android" && nativeCaptureStarted) {
       setStatus("Photo captured. Android will recover the original without taking another photo.");
       return { item: null, failedNativeCapture: true };
@@ -3736,7 +3690,7 @@ async function captureAndSaveNativePhotoStack(filterFilename, selectedFilter) {
   }
 }
 
-async function captureAndSaveNativeSimplePhotoStack(filterFilename, selectedFilter) {
+async function captureAndSaveNativeSimplePhotoStack(filterFilename, selectedFilter, onDurable = () => {}) {
   const nativeBridge = getNativeBridge();
   if (!nativeBridge?.captureAndSavePhotoStack) {
     return null;
@@ -3753,8 +3707,10 @@ async function captureAndSaveNativeSimplePhotoStack(filterFilename, selectedFilt
     const filename = `analoguecam-${selectedFilter?.filename ?? "camera"}-${Date.now()}.jpg`;
     const outputSize = getScaledCaptureOutputSize(HEAVY_CAMERA_SAVE_MAX_SIDE);
     nativeCaptureStarted = true;
-    const result = await nativeBridge.captureAndSavePhotoStack({
-      lutBase64: bytesToBase64(lutBytes),
+    const result = await captureNativePhotoStackRequest(nativeBridge, {
+      highestQuality: captureQualityForZoom(state.highestQuality,state.cameraCropModeIndex,state.highQualityZoom),
+      defocus:state.defocusEachShot,focusDistance:state.focusDistance,
+      lutBase64: getCaptureLutBase64(filterFilename, lutBytes),
       filename,
       cameraName: selectedFilter?.name ?? "camera",
       intensity: isBnWFamily ? 1 : Number(intensitySlider.value) / 100,
@@ -3767,14 +3723,15 @@ async function captureAndSaveNativeSimplePhotoStack(filterFilename, selectedFilt
         name: selectedFilter?.name ?? filterFilename,
         filename: selectedFilter?.filename ?? filterFilename,
         groupFilename: selectedFilter?.groupFilename ?? "",
+        focusSoftness: state.focusSoftnessEnabled,
+        focusSoftnessPercent: getCameraFocusSoftnessPercent(),
+        darkGrain:state.darkGrainEnabled,
         overlayAssets: {},
         filters: [],
       },
       effects: cloneEffectsState(state.effects),
-      importedEffects: cloneImportedEffectsState(state.importedEffects),
       overlaySelections: cloneOverlaySelections(state.overlaySelections ?? {}),
-      pendingGalleryId: "",
-    });
+    }, onDurable);
 
     if (!result?.item) {
       return null;
@@ -3817,7 +3774,7 @@ async function captureAndSaveNativeSimplePhotoStack(filterFilename, selectedFilt
 async function captureAndSaveNativeGifStack(filterFilename, selectedFilter) {
   const nativeBridge = getNativeBridge();
   const filter = state.filterMap.get(filterFilename);
-  if (!filter || !nativeBridge?.captureAndSaveGifStack || !isNativeFinalStackSaveEligible(filterFilename, state.effects, state.importedEffects)) {
+  if (!filter || !nativeBridge?.captureAndSaveGifStack || !isNativeFinalStackSaveEligible(filterFilename, state.effects)) {
     return null;
   }
 
@@ -3842,7 +3799,6 @@ async function captureAndSaveNativeGifStack(filterFilename, selectedFilter) {
     mirrored: state.cameraFacingMode === "user",
     filter: makeNativeStackFilterPayload(filter),
     effects: cloneEffectsState(state.effects),
-    importedEffects: cloneImportedEffectsState(state.importedEffects),
     overlaySelections: cloneOverlaySelections(state.overlaySelections ?? {}),
     durationSeconds,
     fps: GIF_CAPTURE_FPS,
@@ -3876,7 +3832,6 @@ async function captureAndSaveNativeGifStack(filterFilename, selectedFilter) {
     normalGifBytes: result.metrics?.normalGifBytes ?? null,
     loopMode: result.metrics?.loopMode ?? (result.boomerang ? "boomerang" : "normal"),
     focusResetMode: result.metrics?.focusResetMode ?? "",
-    spektraApplied: result.metrics?.spektraApplied ?? null,
     metrics: result.metrics ?? null,
   };
   persistDebugHistory();
@@ -3950,6 +3905,7 @@ function isGalleryVideoItem(item) {
 }
 
 async function startNativeVideoRecording() {
+  if(!state.videoMode || state.videoCommandPending)return false;
   if (state.videoCaptureInProgress || state.gifCaptureInProgress || state.cameraCaptureInProgress) {
     setStatus("Camera is busy. Wait for the current capture to finish.");
     return false;
@@ -3965,6 +3921,7 @@ async function startNativeVideoRecording() {
   }
 
   state.videoCaptureInProgress = true;
+  state.videoPaused=false;state.videoDurationMs=0;state.videoError='';
   state.videoNativeRecordingActive = false;
   state.videoCaptureStopPending = false;
   updateMobileCameraState();
@@ -3975,7 +3932,7 @@ async function startNativeVideoRecording() {
     const shotFilterFilename = await resolveShotFilterFilename().catch(() => lookSelect.value);
     const selected = state.filterMap.get(shotFilterFilename);
     const filter = state.filterMap.get(shotFilterFilename);
-    if (!filter || !isNativeFinalStackSaveEligible(shotFilterFilename, state.effects, state.importedEffects)) {
+    if (!videoCameraSupported(filter) || !isNativeFinalStackSaveEligible(shotFilterFilename, state.effects)) {
       setStatus("Video mode is unavailable for this camera effect.");
       return false;
     }
@@ -3991,7 +3948,7 @@ async function startNativeVideoRecording() {
     const isBnWFamily = selected?.groupFilename === "BNW";
     const outputSize = getFilterOutputSize(shotFilterFilename, MOBILE_CAPTURE_WIDTH, MOBILE_CAPTURE_HEIGHT, VIDEO_CAPTURE_MAX_SIDE);
     rerollOverlaySelections();
-    const filename = `analoguecam-${selected?.filename ?? "camera"}-${Date.now()}.mov`;
+    const filename = `analoguecam-${selected?.filename ?? "camera"}-${Date.now()}.mp4`;
     setStatus("Recording video...");
     vibrateCapture();
     startPromise = nativeBridge.startVideoRecording({
@@ -4005,9 +3962,9 @@ async function startNativeVideoRecording() {
       mirrored: state.cameraFacingMode === "user",
       filter: makeNativeStackFilterPayload(filter),
       effects: cloneEffectsState(state.effects),
-      importedEffects: cloneImportedEffectsState(state.importedEffects),
       overlaySelections: cloneOverlaySelections(state.overlaySelections ?? {}),
       fps: VIDEO_CAPTURE_FPS,
+      videoGrain:state.videoGrainEnabled,
     });
     state.videoCaptureStartPromise = startPromise;
     const result = await startPromise;
@@ -4025,6 +3982,7 @@ async function startNativeVideoRecording() {
       orientationSource: result?.orientationSource ?? null,
     });
     recordingStarted = Boolean(result?.recording);
+    state.videoAudio=result?.audio!==false;
     state.videoNativeRecordingActive = recordingStarted;
     if (!recordingStarted) {
       setStatus("Video recording did not start.");
@@ -4035,6 +3993,7 @@ async function startNativeVideoRecording() {
     state.videoCaptureInProgress = false;
     state.videoNativeRecordingActive = false;
     state.videoCaptureStopPending = false;
+    state.videoError=error?.message || 'Could not start video';
     setStatus("Failed to start video recording.");
     debugEvent("native-video-recording:start-error", { message: error?.message ?? String(error) });
     return false;
@@ -4058,7 +4017,7 @@ function stopNativeVideoRecording(reason = "release") {
 
   const stopPromise = performNativeVideoStop(reason);
   state.videoCaptureStopPromise = stopPromise;
-  stopPromise.finally(() => {
+  stopPromise.then(() => {
     if (state.videoCaptureStopPromise === stopPromise) {
       state.videoCaptureStopPromise = null;
     }
@@ -4088,6 +4047,7 @@ async function performNativeVideoStop(reason) {
   }
 
   state.videoCaptureStopPending = false;
+  state.videoCommandPending=true;updateMobileCameraState();
   setStatus("Developing video effects...");
   try {
     const result = await nativeBridge.stopVideoRecording({ reason });
@@ -4117,8 +4077,9 @@ async function performNativeVideoStop(reason) {
       durationMs: result?.durationMs ?? result?.metrics?.durationMs ?? null,
       metrics: result?.metrics ?? null,
     });
-    setStatus(result?.saved ? "Saved video to Photos and local gallery." : "Saved video to local gallery.");
-    return Boolean(result?.item);
+    setStatus(result?.developing ? 'Video queued for development.' : result?.saved ? "Saved video to Photos and local gallery." : "Saved video to local gallery.");
+    triggerHaptic('medium',35);
+    return Boolean(result?.developing || result?.item);
   } catch (error) {
     console.error(error);
     debugEvent("native-video-recording:stop-error", { reason, message: error?.message ?? String(error) });
@@ -4128,6 +4089,7 @@ async function performNativeVideoStop(reason) {
     state.videoCaptureInProgress = false;
     state.videoNativeRecordingActive = false;
     state.videoCaptureStopPending = false;
+    state.videoPaused=false;state.videoCommandPending=false;
     updateMobileCameraState();
   }
 }
@@ -4229,6 +4191,7 @@ async function captureWithTemporaryNativeFocus(distance = state.focusDistance) {
 }
 
 function handleShutterLongPressAction() {
+  if(state.videoMode){handleVideoGesture(true).catch(console.error);return;}
   if (state.shutterLongPressAction === "focus") {
     captureWithTemporaryNativeFocus(state.focusDistance).catch((error) => {
       console.error(error);
@@ -4396,6 +4359,10 @@ function getCameraCropFactor() {
   return CAMERA_CROP_MODES[state.cameraCropModeIndex]?.factor ?? 1;
 }
 
+function getCameraFocusSoftnessPercent(index = state.cameraCropModeIndex) {
+  return [.03, .05, .07, .07][index] ?? .03;
+}
+
 function updateCameraCropButton() {
   const mode = CAMERA_CROP_MODES[state.cameraCropModeIndex] ?? CAMERA_CROP_MODES[0];
   cameraCropToggleButton.textContent = mode.label;
@@ -4411,12 +4378,19 @@ function toggleCameraCropMode(options = {}) {
     return false;
   }
   state.cameraCropLastToggleAt = now;
-  state.cameraCropModeIndex = (state.cameraCropModeIndex + 1) % CAMERA_CROP_MODES.length;
+  state.cameraCropModeIndex = (state.cameraCropModeIndex + 1) % (state.zoom70Enabled?4:3);
+  const zoomIndex = state.cameraCropModeIndex;
+  const generation = ++state.zoomHapticsGeneration;
   updateCameraCropButton();
   if (state.nativeCameraActive) {
     getNativeBridge()?.setCropFactor?.({ factor: getCameraCropFactor() })
-      .then(() => scheduleNativePreviewRectUpdate())
+      .then(() => {
+        scheduleNativePreviewRectUpdate();
+        vibrateZoomLevel(zoomIndex, generation);
+      })
       .catch((error) => console.error(error));
+  } else {
+    vibrateZoomLevel(zoomIndex, generation);
   }
   if (state.cameraActive && !state.webglContextLost && !state.randomCameraEnabled) {
     window.clearTimeout(state.cameraCropRenderTimer);
@@ -4463,7 +4437,7 @@ function getCameraSaveBacklogCount() {
 }
 
 function isCameraSaveBackpressured(nextBytes = 0) {
-  return getCameraSaveBacklogCount() >= MAX_CAMERA_SAVE_QUEUE_ITEMS
+  return state.nativePhotoDevelopments.size >= 24 || getCameraSaveBacklogCount() >= MAX_CAMERA_SAVE_QUEUE_ITEMS
     || getCameraSaveBacklogBytes() + Math.max(0, Number(nextBytes) || 0) > MAX_CAMERA_SAVE_QUEUE_BYTES;
 }
 
@@ -4486,6 +4460,9 @@ function scheduleSlowCameraSaveProcessing(delayMs = CAMERA_SAVE_PROCESS_DELAY_MS
 }
 
 async function processNextCameraSave() {
+  const delay = document.hidden ? 1000 : state.cameraActive && !state.cameraGalleryDeferred
+    ? Math.max(0, 5000 - (performance.now() - (state.cameraLastShotAt || 0))) : 0;
+  if (delay > 0) { scheduleSlowCameraSaveProcessing(Math.min(delay, 500)); return; }
   const job = state.cameraSaveQueue.shift();
   if (!job) {
     state.cameraSaveProcessing = false;
@@ -4540,7 +4517,6 @@ async function processNextCameraSave() {
       cameraLookSelect.value = job.filterFilename;
       intensitySlider.value = job.intensity;
       state.effects = cloneEffectsState(job.effects);
-      state.importedEffects = cloneImportedEffectsState(job.importedEffects);
       state.overlaySelections = cloneOverlaySelections(job.overlaySelections ?? state.overlaySelections);
       state.source = image;
       state.sourceName = "queued-camera-save";
@@ -4552,7 +4528,7 @@ async function processNextCameraSave() {
       await ensureCameraOverlayImages(job.filterFilename);
       fitCanvasToFilterOutputSize(job.filterFilename, image.naturalWidth, image.naturalHeight, maxSide);
       await waitForNextPaint();
-      renderImage({ includeSpektraGrain: true, includeNomoOverlays: true, includeCameraStack: true });
+      renderImage({ includeNomoOverlays: true, includeCameraStack: true });
       if (gl?.isContextLost?.()) {
         throw new Error("WebGL context was lost during queued camera save.");
       }
@@ -4599,7 +4575,7 @@ async function processNextCameraSave() {
 async function processQueuedSaveWithNativeFinalStack(job) {
   const nativeBridge = getNativeBridge();
   const filter = state.filterMap.get(job.filterFilename);
-  if (!nativeBridge?.processAndSavePhotoStack || !isNativeFinalStackSaveEligible(job.filterFilename, job.effects, job.importedEffects)) {
+  if (!nativeBridge?.processAndSavePhotoStack || !isNativeFinalStackSaveEligible(job.filterFilename, job.effects, job.singleUseLabEnabled)) {
     return null;
   }
 
@@ -4609,10 +4585,10 @@ async function processQueuedSaveWithNativeFinalStack(job) {
       return null;
     }
 
-    const processingBlob = job.halfSizeSave || hasSpektraGrainEnabled(job.importedEffects)
+    const processingBlob = job.halfSizeSave && !job.highestQuality
       ? await resizeBlobForMaxSide(
         job.rawBlob,
-        hasSpektraGrainEnabled(job.importedEffects) ? HEAVY_CAMERA_SAVE_MAX_SIDE : Math.round(MOBILE_SAVE_MAX_SIDE / 2),
+        Math.round(MOBILE_SAVE_MAX_SIDE / 2),
       )
       : job.rawBlob;
     const image = await decodeBlobToImage(processingBlob);
@@ -4623,13 +4599,14 @@ async function processQueuedSaveWithNativeFinalStack(job) {
       dataUrl: await blobToDataUrl(processingBlob),
       lutBase64: bytesToBase64(lutBytes),
       filename: job.filename,
+      highestQuality:Boolean(job.highestQuality),
       intensity: isBnWFamily ? 1 : Number(job.intensity) / 100,
       width: outputSize.width,
       height: outputSize.height,
-      filter: makeNativeStackFilterPayload(filter),
+      filter: makeNativeStackFilterPayload(filter, job.singleUseLabEnabled, job.focusSoftnessEnabled, job.focusSoftnessPercent, job.darkGrainEnabled),
       effects: job.effects,
-      importedEffects: cloneImportedEffectsState(job.importedEffects),
       overlaySelections: job.overlaySelections ?? {},
+      ...(filter.doubleExposureRecipe ? {doubleExposureRecipe:await miniluxGrSecondRecipe(outputSize,job.overlaySelections,job.focusSoftnessEnabled,job.focusSoftnessPercent,job.darkGrainEnabled)} : {}),
     });
 
     const item = result.item ?? (
@@ -4653,24 +4630,150 @@ async function processQueuedSaveWithNativeFinalStack(job) {
     debugEvent("native-stack:fallback", {
       camera: job.cameraName,
       error: error?.message ?? String(error),
-      spektra: hasSpektraGrainEnabled(job.importedEffects),
     });
-    if (hasSpektraGrainEnabled(job.importedEffects)) {
-      throw new Error("Native Spektra failed; JS Spektra fallback skipped to avoid WebView crash.");
-    }
+    
     return null;
   }
 }
 
-function makeNativeStackFilterPayload(filter) {
+function isCameraRawFile(file) {
+  return /\.(dng|cr2|cr3|nef|nrw|arw|sr2|srf|raf|orf|rw2|pef|srw|x3f|raw|rwl|iiq|mos|3fr|erf|kdc|mrw)$/i.test(file?.name ?? "");
+}
+
+async function importGalleryPhotos(files) {
+  const selectedFiles = Array.from(files ?? []).filter((file) => file?.type?.startsWith("image/") || isCameraRawFile(file));
+  if (!selectedFiles.length) return;
+
+  const nativeBridge = getNativeBridge();
+  const filterFilename = cameraLookSelect.value || lookSelect.value;
+  const filter = state.filterMap.get(filterFilename);
+  if (!filter || !nativeBridge?.processAndSavePhotoStack) {
+    throw new Error("Native photo importing is unavailable.");
+  }
+
+  galleryImportButton.disabled = true;
+  galleryImportStatus.hidden = false;
+  const lutBytes = await ensureLutBytes(filterFilename);
+  const effects = cloneEffectsState(state.effects);
+  const overlaySelections = cloneOverlaySelections(state.overlaySelections ?? {});
+  const singleUseLabEnabled = state.singleUseLabEnabled;
+  const isBnWFamily = filter.groupFilename === "BNW";
+  let imported = 0;
+
+  try {
+    for (const [index, file] of selectedFiles.entries()) {
+      galleryImportStatus.textContent = `Importing ${index + 1}/${selectedFiles.length} with ${filter.name}...`;
+      let source = file;
+      if (isCameraRawFile(file)) {
+        if (!nativeBridge.decodeRawPhoto) throw new Error("Camera RAW importing is available in the Android app only.");
+        if (file.size > 64 * 1024 * 1024) throw new Error("RAW import supports files up to 64 MB.");
+        galleryImportStatus.textContent = `Developing RAW ${index + 1}/${selectedFiles.length}...`;
+        const decoded = await nativeBridge.decodeRawPhoto({ dataUrl: await blobToDataUrl(file) });
+        if (!decoded?.dataUrl) throw new Error("RAW decoder returned no photo.");
+        source = await dataUrlToBlob(decoded.dataUrl);
+      }
+      const image = await decodeBlobToImage(source);
+      const maxSide = state.halfSizeSave ? Math.round(MOBILE_SAVE_MAX_SIDE / 2) : MOBILE_SAVE_MAX_SIDE;
+      const outputSize = getFilterOutputSize(filterFilename, image.naturalWidth, image.naturalHeight, maxSide);
+      const basename = String(file.name || `import-${Date.now()}`).replace(/\.[^.]+$/, "");
+      const filename = `analoguecam-${filter.filename}-${Date.now()}-${index}-${basename}.jpg`;
+      const result = await nativeBridge.processAndSavePhotoStack({
+        dataUrl: await blobToDataUrl(source),
+        lutBase64: bytesToBase64(lutBytes),
+        filename,
+        cameraName: filter.name,
+        intensity: isBnWFamily ? 1 : Number(intensitySlider.value) / 100,
+        width: outputSize.width,
+        height: outputSize.height,
+        cropFactor: 1,
+        mirrored: false,
+        filter: makeNativeStackFilterPayload(filter, singleUseLabEnabled),
+        effects,
+        overlaySelections,
+        skipPhotosExport: true,
+        importSource: true,
+        ...(filter.doubleExposureRecipe ? {doubleExposureRecipe:await miniluxGrSecondRecipe(outputSize,overlaySelections)} : {}),
+      });
+      if (!result?.item) throw new Error(`Import did not create a gallery item for ${file.name}.`);
+      insertGalleryItemAtFront(normalizeNativeGalleryItem(result.item));
+      imported += 1;
+    }
+    state.galleryDirty = true;
+    renderGalleryWhenTransitionSafe("gallery-photo-import");
+    galleryImportStatus.textContent = `Imported ${imported} ${imported === 1 ? "photo" : "photos"} with ${filter.name}.`;
+  } finally {
+    galleryImportButton.disabled = false;
+    galleryImportInput.value = "";
+  }
+}
+
+async function openSdCardPhotos() {
+  const native=getNativeBridge();
+  if(!native?.listSdPhotos)throw new Error('SD card browsing requires the updated Android app.');
+  if(!sdCardBrowser)sdCardBrowser=createSdCardBrowser({
+    bridge:getNativeBridge,toUrl:getGalleryFileUrl,getCameras:()=>state.filters,getCurrent:()=>lookSelect.value,
+    async render(item,filename,stockFrames) {
+      const filter=state.filterMap.get(filename);
+      if(!filter)throw new Error('Camera style unavailable.');
+      const job={item,originalBlob:item.originalBlob,filename,filter,
+        effects:filename===lookSelect.value?cloneEffectsState(state.effects):getFilterDefaultEffects(filename),
+        overlaySelections:createRandomOverlaySelections(),outputFilename:`kono-sd-${filename}-${Date.now()}.jpg`,
+        cameraName:filter.name,singleUseLabEnabled:state.singleUseLabEnabled,stockFrames,
+        focusSoftnessEnabled:state.focusSoftnessEnabled,focusSoftnessPercent:getCameraFocusSoftnessPercent(),darkGrainEnabled:state.darkGrainEnabled};
+      const result=await processGalleryPresetDraftWithNativeStack(job);
+      if(!result)throw new Error('Native processing is unavailable for this camera.');
+      return result;
+    },
+    async save(item,draft,savedItem) {
+      if(!savedItem) {
+        const result=await native.writeGalleryItem({dataUrl:await blobToDataUrl(draft.blob),
+          originalDataUrl:await blobToDataUrl(item.originalBlob),
+          transparentDataUrl:draft.transparentBlob?await blobToDataUrl(draft.transparentBlob):null,
+          filename:draft.filename,cameraName:draft.cameraName,filterFilename:draft.filterFilename,
+          editRecipe:draft.editRecipe,capturedAt:item.capturedAt,importSource:true});
+        if(!result?.item)throw new Error('Could not save the developed photo.');
+        savedItem=result.item;
+        insertGalleryItemAtFront(savedItem);requestGalleryRender('sd-card-save');
+      }
+      // Keep the local gallery record even if Android's Photos export needs retrying.
+      try {
+        const result=await native.saveGalleryItemToPhotos({fileUrl:savedItem.fileUrl});
+        savedItem.sdExportPending=!result?.saved;
+      } catch {savedItem.sdExportPending=true;}
+      return savedItem;
+    },
+    async previewStyles(item) {
+      sdCardBrowser.suspend();
+      try {await stylePreviewBrowser.open(item);}
+      catch(error){sdCardBrowser.resume();throw error;}
+    },
+    onVisibility(visible){if(visible)cameraSamples?.setActive(false);syncScreenBrightness();},
+  });
+  await sdCardBrowser.open();
+}
+
+function makeNativeStackFilterPayload(filter, singleUseLabEnabled = state.singleUseLabEnabled, focusSoftnessEnabled = state.focusSoftnessEnabled, focusSoftnessPercent = getCameraFocusSoftnessPercent(), darkGrainEnabled=state.darkGrainEnabled, overlayId) {
+  filter = selectedStackFilter(filter,overlayId);
   return {
     id: filter.id,
-    name: filter.name,
+    name: filter.doubleExposureRecipe ? '135 GR' : filter.name,
     filename: filter.filename,
     groupFilename: filter.groupFilename,
     overlayAssets: filter.overlayAssets ?? {},
     filters: filter.filters ?? [],
+    ...(filter.universalOverlay !== undefined ? { universalOverlay: filter.universalOverlay } : {}),
+    ...(filter.randomizedOverlaySet ? {randomizedOverlaySet:true, overlaySetEffects:filter.overlaySetEffects} : {}),
+    singleUseLab: !filter.doubleExposureRecipe && Boolean(singleUseLabEnabled),
+    focusSoftness: Boolean(focusSoftnessEnabled),
+    ...(focusSoftnessEnabled ? {focusSoftnessPercent} : {}),
+    ...(darkGrainEnabled ? {darkGrain:true} : {}),
   };
+}
+
+async function miniluxGrSecondRecipe(size,overlaySelections,focusSoftnessEnabled=state.focusSoftnessEnabled,focusSoftnessPercent=getCameraFocusSoftnessPercent(),darkGrainEnabled=state.darkGrainEnabled) {
+  const filter=state.filterMap.get('camera-37');
+  return {...size,lutBase64:bytesToBase64(await ensureLutBytes('camera-37')),intensity:1,
+    filter:makeNativeStackFilterPayload(filter,false,focusSoftnessEnabled,focusSoftnessPercent,darkGrainEnabled),effects:getFilterDefaultEffects('camera-37'),overlaySelections};
 }
 
 async function processQueuedSaveWithNativeCpuStack(job) {
@@ -4689,7 +4792,7 @@ async function processQueuedSaveWithNativeCpuStack(job) {
   const needsLowMemoryStack = isComplexNomoLayoutCamera(selectedFilter) || hasCameraStackOverlayAssets(selectedFilter);
   const processingBlob = needsLowMemoryStack
     ? await resizeBlobForMaxSide(job.rawBlob, HEAVY_CAMERA_SAVE_MAX_SIDE)
-    : job.halfSizeSave
+    : job.halfSizeSave && !job.highestQuality
       ? await resizeBlobForHalfSizeSave(job.rawBlob)
       : job.rawBlob;
   const result = await nativeBridge.processPhoto({
@@ -4697,6 +4800,7 @@ async function processQueuedSaveWithNativeCpuStack(job) {
     lutBase64: bytesToBase64(lutBytes),
     filename: job.filename,
     intensity: isBnWFamily ? 1 : Number(job.intensity) / 100,
+    filter: makeNativeStackFilterPayload(selectedFilter, job.singleUseLabEnabled, job.focusSoftnessEnabled, job.focusSoftnessPercent, job.darkGrainEnabled),
   });
 
   if (!result?.dataUrl) {
@@ -4710,13 +4814,11 @@ async function processQueuedSaveWithNativeCpuStack(job) {
     cameraLookSelect.value = job.filterFilename;
     intensitySlider.value = job.intensity;
     state.effects = cloneEffectsState(job.effects);
-    state.importedEffects = cloneImportedEffectsState(job.importedEffects);
     state.overlaySelections = cloneOverlaySelections(job.overlaySelections ?? state.overlaySelections);
     await ensureCameraOverlayImages(job.filterFilename);
 
     const outputSize = getFilterOutputSize(job.filterFilename, image.naturalWidth, image.naturalHeight, getCameraSaveMaxSide(job));
     const processedBlob = await renderNativeProcessedImageWithCpuStack(image, outputSize.width, outputSize.height, {
-      includeSpektraGrain: true,
       includeNomoOverlays: true,
       includeCameraStack: true,
     });
@@ -4729,9 +4831,13 @@ async function processQueuedSaveWithNativeCpuStack(job) {
   }
 }
 
-function isNativeFinalStackSaveEligible(filterFilename, effects, importedEffects) {
+function isNativeFinalStackSaveEligible(filterFilename, effects, singleUseLabEnabled = state.singleUseLabEnabled) {
   const filter = state.filterMap.get(filterFilename);
-  if (!filter || filter.custom || filter.id === RAINBOW_CAMERA_ID) {
+  if (singleUseLabEnabled) {
+    return Boolean(filter);
+  }
+  if (!filter || (filter.custom && !["ektar100", "lithprint", "funsaver800", "kodakFunsaverV1", "kodakFunsaverFlashV1"].includes(filter.recipe))
+    || (filter.id === RAINBOW_CAMERA_ID && getNativePlatform() !== "android")) {
     return false;
   }
   if (!areNativeFinalStackEffectsSupported(effects)) {
@@ -4740,9 +4846,7 @@ function isNativeFinalStackSaveEligible(filterFilename, effects, importedEffects
   return isNativeFinalStackCameraSupported(filter);
 }
 
-function hasSpektraGrainEnabled(importedEffects) {
-  return Boolean(importedEffects?.spektraGrain?.enabled);
-}
+
 
 function areNativeFinalStackEffectsSupported(effects) {
   for (const [effectId, effect] of Object.entries(effects ?? {})) {
@@ -4788,15 +4892,15 @@ function isComplexNomoLayoutCamera(filter) {
   if (!filter) {
     return false;
   }
-  const complexIds = new Set([42, 46, 47, 49, 50, 51]);
+  const complexIds = new Set([42, 46, 49, 50, 51]);
   if (complexIds.has(filter.id)) {
     return true;
   }
-  return ["INS A", "INS 70", "Lonesome", "McDonald’s", "Lunar Rabbits", "620 B"].includes(filter.name);
+  return ["INS A", "INS 70", "McDonald’s", "Lunar Rabbits", "620 B"].includes(filter.name);
 }
 
 function isAndroidNativeSimpleLayoutCamera(filter) {
-  return filter?.id === 47 || filter?.name === "Lonesome";
+  return false;
 }
 
 function isNativeFinalStackCameraEffectSupported(effect, filter) {
@@ -4832,13 +4936,13 @@ function getMobileSaveMaxSide(image, job = null) {
   const safeTextureLimit = Number.isFinite(textureLimit) ? Math.max(1, Math.floor(textureLimit)) : MOBILE_SAVE_MAX_SIDE;
   const filter = state.filterMap.get(job?.filterFilename ?? lookSelect.value);
   const heavyCameraStack = hasCameraStackOverlayAssets(filter)
-    || (job?.effects?.nomoGrain?.value ?? state.effects.nomoGrain?.value ?? 0) > 0
-    || hasSpektraGrainEnabled(job?.importedEffects ?? state.importedEffects);
+    || (job?.effects?.nomoGrain?.value ?? state.effects.nomoGrain?.value ?? 0) > 0;
   const requestedMaxSide = Math.min(getCameraSaveMaxSide(job), heavyCameraStack ? HEAVY_CAMERA_SAVE_MAX_SIDE : MOBILE_SAVE_MAX_SIDE);
   return Math.min(sourceMaxSide || requestedMaxSide, requestedMaxSide, safeTextureLimit);
 }
 
 function getCameraSaveMaxSide(job = null) {
+  if (job?.highestQuality ?? (state.highestQuality || state.highQualityZoom && state.cameraCropModeIndex>=2)) return MOBILE_SAVE_MAX_SIDE;
   const requested = (job?.halfSizeSave ?? state.halfSizeSave)
     ? Math.round(MOBILE_SAVE_MAX_SIDE / 2)
     : MOBILE_SAVE_MAX_SIDE;
@@ -4911,7 +5015,6 @@ function snapshotRenderState() {
     filterFilename: lookSelect.value,
     intensity: intensitySlider.value,
     effects: cloneEffectsState(state.effects),
-    importedEffects: cloneImportedEffectsState(state.importedEffects),
     overlaySelections: cloneOverlaySelections(state.overlaySelections),
     currentCameraOverlayImages: state.currentCameraOverlayImages,
   };
@@ -4922,13 +5025,11 @@ function restoreRenderState(previous) {
   cameraLookSelect.value = previous.filterFilename;
   intensitySlider.value = previous.intensity;
   state.effects = previous.effects;
-  state.importedEffects = previous.importedEffects;
   state.overlaySelections = previous.overlaySelections;
   state.currentCameraOverlayImages = previous.currentCameraOverlayImages;
   syncIntensityControlState();
   updateEffectControlState();
   syncEffectInputs();
-  syncImportedEffectInputs();
 
   if (state.nativeCameraActive) {
     renderNativeCameraPlaceholder();
@@ -4960,13 +5061,7 @@ function cloneEffectsState(effects) {
   return Object.fromEntries(Object.entries(effects).map(([id, effect]) => [id, { ...effect }]));
 }
 
-function cloneImportedEffectsState(importedEffects) {
-  return {
-    spektraGrain: {
-      ...importedEffects.spektraGrain,
-    },
-  };
-}
+
 
 function decodeBlobToImage(blob) {
   return new Promise((resolve, reject) => {
@@ -5031,6 +5126,7 @@ function triggerHapticPattern(steps, fallbackPattern) {
 }
 
 function flashCameraPreview() {
+  if (!state.nativeCameraActive) document.dispatchEvent(new CustomEvent('kono:photo-exposed'));
   if (state.nativeCameraActive) {
     getNativeBridge()?.setPreviewFlashOverlay?.({
       tintVisible: state.cameraFlashEnabled,
@@ -5102,6 +5198,7 @@ async function finishCaptureFlash(session) {
 }
 
 function updateCameraFlashState() {
+  quickCameraSettings?.refresh();
   cameraFlashTint.classList.toggle("is-visible", state.cameraFlashEnabled);
   cameraFlashToggleButton.setAttribute("aria-pressed", String(state.cameraFlashEnabled));
   cameraFlashToggleButton.classList.toggle("has-hardware-torch", state.cameraTorchSupported);
@@ -5242,9 +5339,16 @@ async function switchNativeCamera(nextFacingMode = state.cameraFacingMode) {
 }
 
 async function toggleCameraFlash() {
-  state.cameraFlashEnabled = !state.cameraFlashEnabled;
-  if (state.nativeCameraActive) {
-    await getNativeBridge()?.setFlashEnabled?.({ enabled: state.cameraFlashEnabled });
+  const previous=state.cameraFlashEnabled;
+  state.cameraFlashEnabled = !previous;
+  try {
+    if (state.nativeCameraActive) {
+      await getNativeBridge()?.setFlashEnabled?.({ enabled: state.cameraFlashEnabled });
+    }
+  } catch(error) {
+    state.cameraFlashEnabled=previous;
+    updateCameraFlashState();
+    throw error;
   }
   updateCameraFlashState();
   if (state.cameraFlashEnabled && !state.cameraTorchSupported) {
@@ -5521,6 +5625,7 @@ function shouldDeferHiddenGalleryVisualWork() {
     state.cameraStarting
     || state.cameraCaptureInProgress
     || state.cameraSaveProcessing
+    || state.nativePhotoDevelopments.size > 0
     || state.gifCaptureInProgress
     || state.videoCaptureInProgress
   );
@@ -5581,7 +5686,7 @@ function loadGalleryItems() {
 
     const request = store.getAll();
     request.onsuccess = () => {
-      resolve(request.result.sort((a, b) => b.createdAt - a.createdAt));
+      resolve(request.result.sort(compareGalleryItems));
     };
     request.onerror = () => resolve([]);
   });
@@ -5621,7 +5726,7 @@ async function loadCombinedGalleryItems() {
     }
     combined.push(item);
   }
-  return combined.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
+  return combined.sort(compareGalleryItems);
 }
 
 async function loadNativeGalleryItems() {
@@ -5663,12 +5768,12 @@ function normalizeNativeGalleryItem(nativeItem) {
     originalFileUrl: nativeItem?.originalFileUrl ?? nativeItem?.fileUrl ?? null,
     thumbnailFileUrl: nativeItem?.thumbnailFileUrl ?? nativeItem?.fileUrl ?? null,
     cameraName: normalizeGalleryCameraName(nativeItem?.cameraName, nativeItem?.filename),
-    createdAt: Number(nativeItem?.createdAt) || Date.now(),
+    createdAt: Number(nativeItem?.createdAt) || 0,
     width,
     height,
     aspectRatio: width && height ? width / height : null,
     displayOrientation: width && height && width > height ? "landscape" : "portrait",
-    galleryOffset: Number.isFinite(Number(nativeItem?.galleryOffset)) ? Number(nativeItem.galleryOffset) : null,
+    galleryOffset: galleryItemOffset(nativeItem),
     fileBacked: nativeItem?.fileBacked ?? true,
     thumbnailBacked: nativeItem?.thumbnailBacked ?? Boolean(nativeItem?.thumbnailFileUrl && nativeItem.thumbnailFileUrl !== nativeItem.fileUrl),
     processing: Boolean(nativeItem?.processing),
@@ -5722,11 +5827,7 @@ function appendUniqueGalleryItems(items, options = {}) {
     appended += 1;
   }
   if (appended) {
-    state.galleryItems.sort((left, right) => {
-      const leftOffset = Number.isFinite(Number(left.galleryOffset)) ? Number(left.galleryOffset) : Number.MAX_SAFE_INTEGER;
-      const rightOffset = Number.isFinite(Number(right.galleryOffset)) ? Number(right.galleryOffset) : Number.MAX_SAFE_INTEGER;
-      return leftOffset - rightOffset;
-    });
+    state.galleryItems.sort(compareGalleryItems);
     updateGalleryWindowOffsetsFromItems();
   }
   return appended;
@@ -5739,12 +5840,10 @@ function updateGalleryWindowOffsetsFromItems(options = {}) {
     state.nativeGalleryOffset = 0;
     return;
   }
-  const firstOffset = Number(state.galleryItems[0]?.galleryOffset);
-  const lastOffset = Number(state.galleryItems[state.galleryItems.length - 1]?.galleryOffset);
-  if (Number.isFinite(firstOffset)) {
-    state.galleryWindowStartOffset = firstOffset;
-  }
-  if (Number.isFinite(lastOffset)) {
+  const offsets = state.galleryItems.map(galleryItemOffset).filter(value => value !== null);
+  if (offsets.length) {
+    state.galleryWindowStartOffset = Math.min(...offsets);
+    const lastOffset = Math.max(...offsets);
     state.nativeGalleryOffset = preserveNextOffset
       ? Math.max(state.nativeGalleryOffset, lastOffset + 1)
       : lastOffset + 1;
@@ -5762,8 +5861,8 @@ function insertGalleryItemAtFront(item) {
     return;
   }
   for (const galleryItem of state.galleryItems) {
-    if (Number.isFinite(Number(galleryItem.galleryOffset))) {
-      galleryItem.galleryOffset = Number(galleryItem.galleryOffset) + 1;
+    if (galleryItemOffset(galleryItem) !== null) {
+      galleryItem.galleryOffset = galleryItemOffset(galleryItem) + 1;
     }
   }
   const nextItem = {
@@ -5771,6 +5870,7 @@ function insertGalleryItemAtFront(item) {
     galleryOffset: 0,
   };
   state.galleryItems.unshift(nextItem);
+  state.galleryItems.sort(compareGalleryItems);
   state.galleryWindowStartOffset = 0;
   state.nativeGalleryOffset = Math.max(state.nativeGalleryOffset + 1, state.galleryItems.length);
   state.nativeGalleryTotal = Math.max(state.nativeGalleryTotal + 1, state.galleryItems.length);
@@ -5789,7 +5889,7 @@ function hasNativeGalleryFile(item) {
 function removeGalleryItemFromState(item) {
   const key = item?.fileUrl || item?.id;
   const previousLength = state.galleryItems.length;
-  const removedOffset = Number(item?.galleryOffset);
+  const removedOffset = galleryItemOffset(item);
   state.galleryItems = state.galleryItems.filter((galleryItem) => {
     const galleryKey = galleryItem.fileUrl || galleryItem.id;
     return galleryKey !== key && galleryItem.id !== item?.id;
@@ -5804,10 +5904,10 @@ function removeGalleryItemFromState(item) {
         0,
       );
       state.nativeGalleryOffset = Math.max(0, state.nativeGalleryOffset - 1);
-      if (Number.isFinite(removedOffset)) {
+      if (removedOffset !== null) {
         for (const galleryItem of state.galleryItems) {
-          const offset = Number(galleryItem.galleryOffset);
-          if (Number.isFinite(offset) && offset > removedOffset) {
+          const offset = galleryItemOffset(galleryItem);
+          if (offset !== null && offset > removedOffset) {
             galleryItem.galleryOffset = offset - 1;
           }
         }
@@ -5917,6 +6017,7 @@ function getGalleryItemKey(item) {
 }
 
 function clearGalleryLongPress() {
+  galleryHoldMenu?.cancel();
   if (state.galleryLongPressTimer) {
     window.clearTimeout(state.galleryLongPressTimer);
     state.galleryLongPressTimer = 0;
@@ -5931,19 +6032,39 @@ function beginGalleryLongPress(event, item) {
   if (item.processing) {
     return;
   }
+  if(state.gallerySelectionMode)return;
   clearGalleryLongPress();
   state.galleryLongPressTriggered = false;
   state.galleryLongPressPointerId = event.pointerId;
   state.galleryLongPressStartX = event.clientX;
   state.galleryLongPressStartY = event.clientY;
+  const owner=event.currentTarget;
   state.galleryLongPressTimer = window.setTimeout(() => {
     state.galleryLongPressTimer = 0;
     state.galleryLongPressTriggered = true;
-    enterGallerySelectionMode(item);
+    if(cameraSamplePicker) {previewCameraSampleItem(item);return;}
+    if(!galleryHoldMenu)galleryHoldMenu=createGalleryHoldMenu({
+      canPreview:value=>!value.processing && !isGalleryVideoItem(value) && !isGalleryGifItem(value),
+      onHaptic:cameraBrowserHaptic,
+      async onAction(action,value) {
+        if(action==='select'){enterGallerySelectionMode(value);return;}
+        if(action==='styles'){await openGalleryItem(value);await stylePreviewBrowser.open(value);return;}
+        if(action==='frames'){await openGalleryItem(value);openGalleryFrames();return;}
+        await setGalleryPhotoFavorite(value,!value.favorite);
+        for(const card of galleryGrid.querySelectorAll('[data-gallery-key]')) {
+          if(card.dataset.galleryKey!==getGalleryItemKey(value))continue;
+          card.querySelector('.mobile-gallery__favorite-dot')?.remove();
+          if(value.favorite)addGalleryFavoriteDot(card.querySelector('button'));
+        }
+      },
+    });
+    galleryHoldMenu.open(item,event.clientX,event.clientY,owner,event.pointerId);
+    state.gallerySwipe.active=false;
   }, 450);
 }
 
 function moveGalleryLongPress(event) {
+  if(galleryHoldMenu?.move(event))return;
   if (!state.galleryLongPressTimer || event.pointerId !== state.galleryLongPressPointerId) {
     return;
   }
@@ -5952,6 +6073,11 @@ function moveGalleryLongPress(event) {
   if (Math.max(dx, dy) > 10) {
     clearGalleryLongPress();
   }
+}
+
+function finishGalleryLongPress(event) {
+  galleryHoldMenu?.end(event);
+  clearGalleryLongPress();
 }
 
 function enterGallerySelectionMode(item) {
@@ -6106,63 +6232,11 @@ function saveGalleryItemRecordUpdate(item) {
   });
 }
 
-function upsertPendingSpektraGalleryItem(event) {
-  if (!event?.id || !event.previewDataUrl) {
-    return;
-  }
-  const item = {
-    id: event.id,
-    filename: event.filename ?? `spektra-processing-${Date.now()}.jpg`,
-    previewDataUrl: event.previewDataUrl,
-    cameraName: event.cameraName ?? null,
-    createdAt: Number(event.createdAt) || Date.now(),
-    width: Number(event.width) || null,
-    height: Number(event.height) || null,
-    orientation: event.orientation ?? null,
-    processing: true,
-    processingLabel: "Spektra processing",
-  };
-  const index = state.galleryItems.findIndex((galleryItem) => galleryItem.id === item.id);
-  if (index >= 0) {
-    state.galleryItems[index] = { ...state.galleryItems[index], ...item };
-    state.galleryDirty = true;
-  } else {
-    insertGalleryItemAtFront(item);
-  }
-  debugEvent("gallery:pending-spektrapreview", {
-    id: item.id,
-    camera: item.cameraName,
-    width: item.width,
-    height: item.height,
-  });
-  requestGalleryRender("pending-spektrapreview");
-}
 
-function replacePendingSpektraGalleryItem(pendingId, finalItem) {
-  if (!pendingId) {
-    return false;
-  }
-  const index = state.galleryItems.findIndex((item) => item.id === pendingId);
-  if (index >= 0) {
-    state.galleryItems[index] = finalItem;
-    state.galleryDirty = true;
-    requestGalleryRender("pending-spektrapreview-final");
-    return true;
-  }
-  return false;
-}
 
-function removePendingSpektraGalleryItem(pendingId) {
-  if (!pendingId) {
-    return;
-  }
-  const nextItems = state.galleryItems.filter((item) => item.id !== pendingId);
-  if (nextItems.length !== state.galleryItems.length) {
-    state.galleryItems = nextItems;
-    state.galleryDirty = true;
-    requestGalleryRender("pending-spektrapreview-remove");
-  }
-}
+
+
+
 
 function isGallerySurfaceVisible() {
   if (!isMobileView()) {
@@ -6341,6 +6415,7 @@ function scheduleGalleryFrameRender(reason = "gallery-frame") {
 }
 
 function renderGallery(options = {}) {
+  cameraSamples?.setActive(!stylePreviewBrowser?.isOpen() && Boolean(cameraBrowser?.isOpen() || cameraSamplePicker || isGallerySurfaceVisible()));
   const renderStartedAt = performance.now();
   resetGalleryThumbnailObserver();
   for (const url of state.galleryObjectUrls) {
@@ -6369,6 +6444,11 @@ function renderGallery(options = {}) {
   state.galleryDirty = false;
 
   const fragment = document.createDocumentFragment();
+  if(cameraSamplePicker && windowInfo.start===0) {
+    const back=document.createElement('button');back.type='button';back.className='camera-sample-picker-back';
+    back.setAttribute('aria-label','Return to Cameras without choosing a sample');back.textContent='×';
+    back.addEventListener('click',leaveCameraSamplePicker);fragment.append(back);
+  }
   if (windowInfo.topHeight > 0) {
     fragment.append(createGallerySpacer(windowInfo.topHeight, "top"));
   }
@@ -6399,9 +6479,6 @@ function renderGallery(options = {}) {
   galleryGrid.replaceChildren(fragment);
   preloadGalleryWindowThumbnails(visibleItems, windowInfo);
   updateGallerySelectionUi();
-  if (state.favoriteCameraDrawerOpen) {
-    renderFavoriteCameraDrawer();
-  }
   const renderMs = performance.now() - renderStartedAt;
   if (renderMs > 16) {
     debugEvent("gallery:render-slow", {
@@ -6500,7 +6577,7 @@ function getGalleryThumbnailObserver() {
     }
   }, {
     root: mobileGallery,
-    rootMargin: "320px 0px",
+    rootMargin: "320px",
     threshold: 0.01,
   });
   return state.galleryThumbnailObserver;
@@ -6521,6 +6598,7 @@ function createGalleryCard(item, options = {}) {
   const itemKey = getGalleryItemKey(item);
   const card = document.createElement("article");
   card.className = "mobile-gallery__item";
+  card.dataset.galleryKey = itemKey;
   applyGalleryCardAspectRatio(card, item);
   card.classList.toggle("is-landscape", isGalleryItemLandscape(item));
   card.classList.toggle("is-processing", Boolean(item.processing));
@@ -6528,13 +6606,39 @@ function createGalleryCard(item, options = {}) {
 
   const button = document.createElement("button");
   button.type = "button";
+  let favoriteSwipe = null;
+  let favoriteClickBlocked = false;
+  // CSS responds to orientation immediately; creation-time axes become stale.
+  button.addEventListener('pointerdown', (event) => {
+    favoriteClickBlocked = false;
+    if (cameraSamplePicker || state.gallerySelectionMode || item.processing || event.button !== 0) return;
+    favoriteSwipe = {x:event.clientX, y:event.clientY, landscape:isGalleryLandscapeLayout()};
+  });
+  button.addEventListener('pointermove', (event) => {
+    if(galleryHoldMenu?.isOpen())return;
+    if (!favoriteSwipe) return;
+    const dx = event.clientX - favoriteSwipe.x, dy = event.clientY - favoriteSwipe.y;
+    const distance = favoriteSwipe.landscape ? -dy : dx;
+    const cross = favoriteSwipe.landscape ? dx : dy;
+    if (distance < 55 || distance < Math.abs(cross) * 1.5) return;
+    favoriteSwipe = null;
+    favoriteClickBlocked = true;
+    clearGalleryLongPress();
+    state.gallerySwipe.active = false;
+    setGalleryPhotoFavorite(item, !item.favorite).then(() => {
+      card.querySelector('.mobile-gallery__favorite-dot')?.remove();
+      if (item.favorite) addGalleryFavoriteDot(button);
+    }).catch((error) => { console.error(error); setStatus('Unable to save favorite.'); });
+  });
+  for (const type of ['pointerup','pointercancel']) button.addEventListener(type, () => { favoriteSwipe = null; });
   button.addEventListener("contextmenu", (event) => event.preventDefault());
   button.addEventListener("pointerdown", (event) => beginGalleryLongPress(event, item));
   button.addEventListener("pointermove", moveGalleryLongPress);
-  button.addEventListener("pointerup", clearGalleryLongPress);
+  button.addEventListener("pointerup", finishGalleryLongPress);
   button.addEventListener("pointercancel", clearGalleryLongPress);
-  button.addEventListener("pointerleave", clearGalleryLongPress);
+  button.addEventListener("pointerleave",()=>{if(!galleryHoldMenu?.isOpen())clearGalleryLongPress();});
   button.addEventListener("click", (event) => {
+    if (favoriteClickBlocked) { event.preventDefault(); favoriteClickBlocked = false; return; }
     if (state.galleryLongPressTriggered) {
       event.preventDefault();
       state.galleryLongPressTriggered = false;
@@ -6545,6 +6649,7 @@ function createGalleryCard(item, options = {}) {
       toggleGallerySelectionItem(item);
       return;
     }
+    if(cameraSamplePicker) {event.preventDefault();assignCameraSampleItem(item);return;}
     if (item.processing) {
       setStatus(item.processingLabel ?? "Photo is still processing.");
       return;
@@ -6572,13 +6677,15 @@ function createGalleryCard(item, options = {}) {
   });
   image.addEventListener("error", () => handleGalleryImageError(item, card, image));
   const loadThumbnail = () => setGalleryThumbnailImage(item, image, card);
-  if (options.priorityImage) {
+  if(pickerPreviewUrls.has(itemKey)) image.src=pickerPreviewUrls.get(itemKey);
+  else if (options.priorityImage) {
     queueGalleryThumbnailLoad(image, loadThumbnail);
   } else {
     loadGalleryThumbnailNearViewport(image, loadThumbnail);
   }
 
   button.append(image);
+  if (item.favorite) addGalleryFavoriteDot(button);
   if (state.gallerySelectedItemKeys.has(itemKey)) {
     const badge = document.createElement("span");
     badge.className = "mobile-gallery__selection-check";
@@ -6589,10 +6696,35 @@ function createGalleryCard(item, options = {}) {
     const overlay = document.createElement("div");
     overlay.className = "mobile-gallery__processing";
     overlay.innerHTML = '<span class="mobile-gallery__spinner" aria-hidden="true"></span><span>Processing</span>';
+    if(item.processingLabel){overlay.lastElementChild.textContent=item.processingLabel;overlay.firstElementChild.hidden=true;}
     button.append(overlay);
   }
   card.append(button);
   return card;
+}
+
+function addGalleryFavoriteDot(button) {
+  const dot = document.createElement('span');
+  dot.className = 'mobile-gallery__favorite-dot';
+  dot.setAttribute('aria-label', 'Favorite photo');
+  button.append(dot);
+}
+
+async function setGalleryPhotoFavorite(item, favorite) {
+  if (item.fileUrl && nativeBridge?.setGalleryFavorite) {
+    await nativeBridge.setGalleryFavorite({fileUrl:item.fileUrl, favorite});
+  } else {
+    const store = galleryStore('readwrite');
+    if (!store) throw new Error('Gallery storage unavailable');
+    await new Promise((resolve, reject) => {
+      store.put({...item, favorite, favoriteUpdatedAt:Date.now()});
+      store.transaction.oncomplete = resolve;
+      store.transaction.onerror = () => reject(store.transaction.error);
+      store.transaction.onabort = () => reject(store.transaction.error);
+    });
+  }
+  item.favorite = favorite;
+  item.favoriteUpdatedAt = Date.now();
 }
 
 function createGallerySpacer(height, position) {
@@ -6659,8 +6791,9 @@ function shouldVirtualizeGallery(totalItems = getGalleryVirtualTotal()) {
 }
 
 function getGalleryGridColumnCount() {
+  if (isGalleryLandscapeLayout()) return 1;
   if (state.galleryDisplayLimit !== "infinite") {
-    return state.galleryTwoColumn ? 3 : 2;
+    return state.galleryTwoColumn ? 1 : 2;
   }
   const styles = window.getComputedStyle(galleryGrid);
   const template = styles.gridTemplateColumns;
@@ -6770,7 +6903,7 @@ function applyGalleryCardAspectRatio(card, item) {
 }
 
 function getGalleryItemRowSpan(item, aspect = getGalleryItemAspectRatio(item)) {
-  const columns = state.galleryTwoColumn ? 3 : 2;
+  const columns = getGalleryGridColumnCount();
   const styles = window.getComputedStyle(galleryGrid);
   const measuredWidth = galleryGrid.clientWidth
     || mobileGallery.clientWidth
@@ -6824,7 +6957,11 @@ async function renderMoreGalleryItemsIfNeeded() {
     return;
   }
   const threshold = 900;
-  if (mobileGallery.scrollTop + mobileGallery.clientHeight < mobileGallery.scrollHeight - threshold) {
+  const horizontal = isGalleryLandscapeLayout();
+  const position = horizontal ? mobileGallery.scrollLeft : mobileGallery.scrollTop;
+  const viewport = horizontal ? mobileGallery.clientWidth : mobileGallery.clientHeight;
+  const extent = horizontal ? mobileGallery.scrollWidth : mobileGallery.scrollHeight;
+  if (position + viewport < extent - threshold) {
     return;
   }
 
@@ -6858,6 +6995,8 @@ function scheduleRenderMoreGalleryItems() {
 }
 
 function setGalleryThumbnailImage(item, image, card) {
+  const preview=cameraSamplePicker && pickerPreviewUrls.get(getGalleryItemKey(item));
+  if(preview) {image.src=preview;return;}
   if (item.previewDataUrl) {
     image.src = item.previewDataUrl;
     return;
@@ -7160,7 +7299,9 @@ function syncGalleryGifBoomerangControl(item) {
 }
 
 async function openGalleryItem(item) {
+  cameraSamples?.setActive(false);
   state.selectedGalleryItem = item;
+  galleryPreviewStylesButton.hidden=Boolean(item.processing || isGalleryVideoItem(item) || isGalleryGifItem(item));
   galleryViewerImage.removeAttribute("src");
   if (galleryViewerVideo) {
     galleryViewerVideo.pause();
@@ -7184,6 +7325,8 @@ async function openGalleryItem(item) {
 }
 
 function closeGalleryItem() {
+  galleryFrameBrowser?.close();
+  stylePreviewBrowser?.close();
   state.selectedGalleryItem = null;
   state.selectedGalleryLoadToken += 1;
   galleryViewerImage.onload = null;
@@ -7255,14 +7398,16 @@ async function setSelectedGalleryGifBoomerang(enabled) {
       loopMode: result.metrics?.loopMode ?? (enabled ? "boomerang" : "normal"),
     });
     replaceGalleryItem(item, nextItem);
-    state.selectedGalleryItem = nextItem;
-    showGalleryViewerItem(nextItem);
-    syncGalleryGifBoomerangControl(nextItem);
+    if (state.selectedGalleryItem === item) {
+      state.selectedGalleryItem = nextItem;
+      showGalleryViewerItem(nextItem);
+      syncGalleryGifBoomerangControl(nextItem);
+    }
     renderGalleryWhenTransitionSafe("gallery-gif-boomerang");
     setStatus(enabled ? "Boomerang applied to GIF." : "Boomerang removed from GIF.");
   } catch (error) {
     console.error(error);
-    syncGalleryGifBoomerangControl(item);
+    if (state.selectedGalleryItem === item) syncGalleryGifBoomerangControl(item);
     setStatus("Failed to update GIF boomerang.");
   }
 }
@@ -7273,8 +7418,9 @@ async function deleteSelectedGalleryItem() {
     return;
   }
 
+  if (!window.confirm(galleryDeleteConfirmation([item]))) return;
   await deleteGalleryItemFromApp(item);
-  closeGalleryItem();
+  if (state.selectedGalleryItem === item) closeGalleryItem();
   renderGalleryWhenTransitionSafe("gallery-delete-selected");
   setStatus("Deleted local gallery image.");
 }
@@ -7317,6 +7463,14 @@ async function deleteGalleryItemFromApp(item) {
   removeGalleryItemFromState(item);
 }
 
+function galleryDeleteConfirmation(items) {
+  const shared = getNativePlatform() === "android" && items.some((item) =>
+    Number(item.createdAt) >= Date.parse("2026-10-02T22:00:00Z") && (item.mediaType ?? "photo") === "photo");
+  return `Delete ${items.length} ${items.length === 1 ? "image" : "images"}? ${shared
+    ? "Shared photos will also be deleted from AWS and all synced phones."
+    : "Only app-gallery files will be deleted."} Existing device Photos copies will remain.`;
+}
+
 async function deleteSelectedGalleryItemsFromApp() {
   const selectedKeys = new Set(state.gallerySelectedItemKeys);
   const items = state.galleryItems.filter((item) => selectedKeys.has(getGalleryItemKey(item)));
@@ -7326,7 +7480,7 @@ async function deleteSelectedGalleryItemsFromApp() {
   }
 
   const confirmed = window.confirm(
-    `Delete ${items.length} ${items.length === 1 ? "image" : "images"} from the app gallery? This will not delete photos from the device ${getNativePhotoLibraryName()}.`,
+    galleryDeleteConfirmation(items),
   );
   if (!confirmed) {
     return;
@@ -7382,6 +7536,12 @@ async function exportSelectedGalleryItem() {
     );
     if (!saved) {
       setStatus("Failed to save edited photo.");
+      return;
+    }
+    if (draft.transparentBlob && !await saveBlobToNativePhotoLibrary(
+      draft.transparentBlob, (draft.filename ?? "kono-ins70.jpg").replace(/\.jpe?g$/i, "") + ".png",
+    )) {
+      setStatus("JPG saved, but transparent PNG could not be saved. Please retry.");
       return;
     }
     try {
@@ -7442,6 +7602,7 @@ async function replaceSelectedGalleryItemWithDraft(item, draft) {
       fileUrl: item.fileUrl,
       originalFileUrl: item.originalFileUrl || item.fileUrl,
       dataUrl: await blobToDataUrl(draft.blob),
+      transparentDataUrl: draft.transparentBlob ? await blobToDataUrl(draft.transparentBlob) : null,
       filename: draft.filename ?? item.filename,
       cameraName: draft.cameraName ?? item.cameraName ?? "camera",
       filterFilename: draft.filterFilename ?? item.filterFilename ?? "",
@@ -7479,9 +7640,6 @@ async function replaceSelectedGalleryItemWithDraft(item, draft) {
     syncGalleryPresetSelect(nextItem);
   }
   renderGalleryWhenTransitionSafe("gallery-save-edited-item");
-  if (state.favoriteCameraDrawerOpen) {
-    renderFavoriteCameraDrawer();
-  }
   return nextItem;
 }
 
@@ -7603,22 +7761,16 @@ function getFilterDefaultEffects(filename) {
     }
   }
 
-  effects.nomoGrain.value = DEFAULT_NOMO_GRAIN_VALUE;
-  effects.nomoGrain.enabled = DEFAULT_NOMO_GRAIN_VALUE !== getEffectById("nomoGrain").defaultValue;
+  effects.nomoGrain.value = ["ektar100", "lithprint", "funsaver800", "kodakFunsaverV1", "kodakFunsaverFlashV1"].includes(state.filterMap.get(filename)?.recipe)
+    ? (filterDefaults?.nomoGrain ?? 2) : DEFAULT_NOMO_GRAIN_VALUE;
+  effects.nomoGrain.enabled = effects.nomoGrain.value !== getEffectById("nomoGrain").defaultValue;
+  applyStoredCameraEffectOverrides(filename, effects);
   return effects;
 }
 
-function getDefaultImportedEffects() {
-  return {
-    spektraGrain: {
-      enabled: SPEKTRA_GRAIN_EFFECT.defaultEnabled,
-      preset: SPEKTRA_GRAIN_EFFECT.defaultPreset,
-      mode: SPEKTRA_GRAIN_EFFECT.defaultMode,
-    },
-  };
-}
 
-async function applyGalleryPresetToSelectedItem(filename) {
+
+async function applyGalleryPresetToSelectedItem(filename, options = {}) {
   const item = state.selectedGalleryItem;
   const filter = state.filterMap.get(filename);
   if (!item || !filter) {
@@ -7630,22 +7782,28 @@ async function applyGalleryPresetToSelectedItem(filename) {
     return;
   }
 
+  if(options.frameId!==undefined && !item.originalBlob && (!item.originalFileUrl || item.originalFileUrl===item.fileUrl)) {
+    throw new Error('Frame editing needs the original photo, not an already framed export.');
+  }
+  const savedRecipe=options.frameId!==undefined
+    ? galleryFrameRecipe(state.galleryPresetDraft?.editRecipe||item.editRecipe,getFilterDefaultEffects(filename)) : null;
+  const previousFrameDraft=savedRecipe?state.galleryPresetDraft:null;
   const renderToken = ++state.galleryPresetRenderToken;
   state.galleryPresetProcessing = true;
-  clearGalleryPresetDraft({ cancelProcessing: false });
+  if(!savedRecipe)clearGalleryPresetDraft({ cancelProcessing: false });
   state.galleryPresetRenderToken = renderToken;
   showGalleryProcessingPreview(item, filter);
   setStatus(`Previewing ${filter.name}...`);
 
   try {
-    const originalBlob = await getGalleryOriginalBlob(item);
+    let originalBlob = await getGalleryOriginalBlob(item).catch(()=>null);
+    if(!originalBlob && options.allowDevelopedFallback)originalBlob=await getGalleryItemBlob(item);
     if (!originalBlob) {
       throw new Error("Original gallery image is unavailable.");
     }
 
-    const effects = getFilterDefaultEffects(filename);
-    const importedEffects = getDefaultImportedEffects();
-    const overlaySelections = createRandomOverlaySelections();
+    const effects = savedRecipe?.effects || getFilterDefaultEffects(filename);
+    const overlaySelections = savedRecipe?.overlaySelections || createRandomOverlaySelections();
     const cameraName = filter.name ?? "camera";
     const outputFilename = `analoguecam-${filter.filename}-${Date.now()}.jpg`;
     const renderJob = {
@@ -7654,10 +7812,15 @@ async function applyGalleryPresetToSelectedItem(filename) {
       filename,
       filter,
       effects,
-      importedEffects,
       overlaySelections,
       outputFilename,
       cameraName,
+      singleUseLabEnabled: state.singleUseLabEnabled,
+      stockFrames:Boolean(options.stockFrames),
+      focusSoftnessEnabled:state.focusSoftnessEnabled,
+      focusSoftnessPercent:getCameraFocusSoftnessPercent(),
+      darkGrainEnabled:state.darkGrainEnabled,
+      ...(savedRecipe ? {frameId:options.frameId,savedRecipe} : {}),
     };
     const draft = await enqueueGalleryPresetDraftRender(renderToken, renderJob);
     if (!draft || renderToken !== state.galleryPresetRenderToken) {
@@ -7666,6 +7829,7 @@ async function applyGalleryPresetToSelectedItem(filename) {
 
     const objectUrl = URL.createObjectURL(draft.blob);
     clearGalleryProcessingPreview();
+    if(previousFrameDraft?.objectUrl)URL.revokeObjectURL(previousFrameDraft.objectUrl);
     state.galleryPresetDraft = {
       ...draft,
       objectUrl,
@@ -7673,6 +7837,7 @@ async function applyGalleryPresetToSelectedItem(filename) {
     };
     galleryViewerImage.src = objectUrl;
     setStatus(`Previewing ${cameraName}. Tap Save to export.`);
+    return true;
   } catch (error) {
     if (renderToken !== state.galleryPresetRenderToken) {
       return;
@@ -7680,10 +7845,11 @@ async function applyGalleryPresetToSelectedItem(filename) {
     console.error(error);
     setStatus("Failed to preview preset.");
     syncGalleryPresetSelect(item);
-    const fallbackUrl = getGalleryOriginalUrl(item);
+    const fallbackUrl = previousFrameDraft?.objectUrl || getGalleryOriginalUrl(item);
     if (fallbackUrl) {
       galleryViewerImage.src = fallbackUrl;
     }
+    if(options.frameId!==undefined)throw error;
   } finally {
     if (renderToken === state.galleryPresetRenderToken) {
       state.galleryPresetProcessing = false;
@@ -7716,7 +7882,7 @@ async function processGalleryPresetDraftWithNativeStack(job) {
   const nativeBridge = getNativeBridge();
   if (
     !nativeBridge?.processPhotoStack
-    || !isNativeFinalStackSaveEligible(job.filename, job.effects, job.importedEffects)
+    || !isNativeFinalStackSaveEligible(job.filename, job.effects, job.singleUseLabEnabled)
   ) {
     return null;
   }
@@ -7728,24 +7894,33 @@ async function processGalleryPresetDraftWithNativeStack(job) {
   const image = await decodeBlobToImage(job.originalBlob);
   const outputSize = getFilterOutputSize(job.filename, image.naturalWidth, image.naturalHeight, getCameraSaveMaxSide());
   const isBnWFamily = job.filter?.groupFilename === "BNW";
+  const stock=job.stockFrames?await cameraSampleRecipe(job.filter,null,{focusSoftnessEnabled:job.focusSoftnessEnabled,focusSoftnessPercent:job.focusSoftnessPercent,darkGrainEnabled:job.darkGrainEnabled}):null;
+  const frameFilter=job.frameId===undefined?null:makeNativeStackFilterPayload(
+    job.frameId==='stock'?job.filter:(job.savedRecipe.filter||job.filter),job.savedRecipe.filter?.singleUseLab??job.singleUseLabEnabled,
+    job.savedRecipe.filter?.focusSoftness??job.focusSoftnessEnabled,
+    job.savedRecipe.filter?.focusSoftnessPercent??job.focusSoftnessPercent,
+    job.savedRecipe.filter?.darkGrain??job.darkGrainEnabled,job.frameId);
   const result = await nativeBridge.processPhotoStack({
     dataUrl: await blobToDataUrl(job.originalBlob),
     lutBase64: bytesToBase64(lutBytes),
     filename: job.outputFilename,
     cameraName: job.cameraName,
-    intensity: isBnWFamily ? 1 : Number(defaults.intensity) / 100,
+    intensity: job.savedRecipe?.intensity ?? (isBnWFamily ? 1 : Number(defaults.intensity) / 100),
     width: outputSize.width,
     height: outputSize.height,
-    filter: makeNativeStackFilterPayload(job.filter),
+    filter: frameFilter || (stock ? stock.frameFilter||stock.payload.filter : makeNativeStackFilterPayload(job.filter, job.singleUseLabEnabled, job.focusSoftnessEnabled, job.focusSoftnessPercent, job.darkGrainEnabled)),
+    previewFrameGeometry:Boolean(job.stockFrames || frameFilter),
+    maxSide:getCameraSaveMaxSide(),
     effects: job.effects,
-    importedEffects: cloneImportedEffectsState(job.importedEffects),
-    overlaySelections: job.overlaySelections,
+    overlaySelections: stock ? stock.payload.overlaySelections : job.overlaySelections,
+    ...(job.filter.doubleExposureRecipe ? {doubleExposureRecipe:await miniluxGrSecondRecipe(outputSize,job.overlaySelections,job.focusSoftnessEnabled,job.focusSoftnessPercent,job.darkGrainEnabled)} : {}),
   });
   if (!result?.dataUrl) {
     return null;
   }
   return {
     blob: await dataUrlToBlob(result.dataUrl),
+    transparentBlob: result.transparentDataUrl ? await dataUrlToBlob(result.transparentDataUrl) : null,
     filename: result.filename ?? job.outputFilename,
     filterFilename: job.filename,
     cameraName: job.cameraName,
@@ -7754,6 +7929,7 @@ async function processGalleryPresetDraftWithNativeStack(job) {
 }
 
 async function processGalleryPresetDraftWithWebStack(job) {
+  if(job.frameId!==undefined)throw new Error('Frame editing requires the Android image processor.');
   const previous = snapshotRenderState();
   try {
     const image = await decodeBlobToImage(job.originalBlob);
@@ -7761,21 +7937,19 @@ async function processGalleryPresetDraftWithWebStack(job) {
     cameraLookSelect.value = job.filename;
     intensitySlider.value = defaults.intensity;
     state.effects = cloneEffectsState(job.effects);
-    state.importedEffects = cloneImportedEffectsState(job.importedEffects);
     state.overlaySelections = cloneOverlaySelections(job.overlaySelections);
     await ensureLutTexture(job.filename);
     await ensureCameraOverlayImages(job.filename);
     fitCanvasToFilterOutputSize(job.filename, image.naturalWidth, image.naturalHeight, getMobileSaveMaxSide(image, {
       filterFilename: job.filename,
       effects: job.effects,
-      importedEffects: job.importedEffects,
       halfSizeSave: state.halfSizeSave,
     }));
     uploadSourceTexture(image);
     state.source = image;
     state.sourceName = job.outputFilename;
     state.sourceResolution = { width: image.naturalWidth, height: image.naturalHeight };
-    renderImage({ includeSpektraGrain: true });
+    renderImage();
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", JPEG_EXPORT_QUALITY));
     if (!blob) {
       throw new Error("Failed to render gallery preset.");
@@ -7809,8 +7983,8 @@ async function saveBlobToNativePhotoLibrary(blob, filename) {
 
   try {
     const dataUrl = await blobToDataUrl(blob);
-    await nativeBridge.savePhoto({ dataUrl, filename });
-    return true;
+    const result = await nativeBridge.savePhoto({ dataUrl, filename });
+    return Boolean(result?.saved);
   } catch (error) {
     console.error(error);
     return false;
@@ -7833,6 +8007,13 @@ function bytesToBase64(bytes) {
     binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
   }
   return btoa(binary);
+}
+
+function getCaptureLutBase64(filename, bytes) {
+  if (!state.lutBase64Cache.has(filename)) {
+    state.lutBase64Cache.set(filename, bytesToBase64(bytes));
+  }
+  return state.lutBase64Cache.get(filename);
 }
 
 async function dataUrlToBlob(dataUrl) {
@@ -7902,6 +8083,15 @@ function fitCanvasToFilterOutputSize(filename, sourceWidth, sourceHeight, maxSid
 }
 
 function getFilterOutputSize(filename, sourceWidth, sourceHeight, maxSide) {
+  if (filename === "camera-25") {
+    const long = Math.min(Math.max(sourceWidth, sourceHeight), maxSide);
+    const short = Math.round(long * 0.41841003);
+    return sourceWidth > sourceHeight ? { width: long, height: short } : { width: short, height: long };
+  }
+  if (filename === "camera-46") {
+    const side = Math.min(Math.max(sourceWidth, sourceHeight), maxSide);
+    return { width: side, height: side };
+  }
   const sizingImage = getCameraStackSizingImage(filename);
   if (!sizingImage) {
     return fitSizeWithinMax(sourceWidth, sourceHeight, maxSide);
@@ -8013,6 +8203,7 @@ function uploadSourceTexture(image) {
 }
 
 function uploadSourceTexturePixels(source) {
+  initializeWebRenderer();
   if (state.sourceTexture) {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, state.sourceTexture);
@@ -8033,6 +8224,7 @@ function uploadSourceTexturePixels(source) {
 }
 
 async function ensureLutTexture(filename) {
+  initializeWebRenderer();
   if (!filename || (state.selectedFilterFilename === filename && state.lutTexture)) {
     return;
   }
@@ -8134,6 +8326,7 @@ function ensureEffectsTarget(width, height) {
 }
 
 function ensureRenderTarget(target, width, height) {
+  initializeWebRenderer();
   if (target && target.width === width && target.height === height) {
     return target;
   }
@@ -8256,21 +8449,6 @@ function renderPostEffectsStage(options = {}) {
     output = compositeNomoOverlays(output, { includeCameraStack });
   }
 
-  const includeSpektraGrain = options.includeSpektraGrain ?? !state.cameraActive;
-  if (includeSpektraGrain && state.importedEffects.spektraGrain.enabled && state.spektraProfile) {
-    output = applySpektraGrainToRgba(
-      output,
-      canvas.width,
-      canvas.height,
-      state.spektraProfile,
-      {
-        filmFormatMm: 35.0,
-        preset: state.importedEffects.spektraGrain.preset,
-        mode: state.importedEffects.spektraGrain.mode,
-      },
-    );
-  }
-
   uploadGrainTexture(output);
   renderBlit(state.grainTexture);
 }
@@ -8296,24 +8474,6 @@ async function renderNativeProcessedImageWithCpuStack(image, width, height, opti
 
   if (includeNomoOverlays && hasNomoOverlayEffects({ includeCameraStack })) {
     output = compositeNomoOverlays(output, { includeCameraStack, width, height });
-  }
-
-  const includeSpektraGrain = options.includeSpektraGrain ?? true;
-  if (includeSpektraGrain && state.importedEffects.spektraGrain.enabled && !state.spektraProfile) {
-    await ensureSpektraProfileLoaded();
-  }
-  if (includeSpektraGrain && state.importedEffects.spektraGrain.enabled && state.spektraProfile) {
-    output = applySpektraGrainToRgba(
-      output,
-      width,
-      height,
-      state.spektraProfile,
-      {
-        filmFormatMm: 35.0,
-        preset: state.importedEffects.spektraGrain.preset,
-        mode: state.importedEffects.spektraGrain.mode,
-      },
-    );
   }
 
   imageData = context.createImageData(width, height);
@@ -8412,23 +8572,14 @@ function isRainbowFilterSelected() {
 }
 
 function applyRainbowCameraPass(rgba, width, height) {
-  const colorIndex = selectRainbowColorIndex(rgba, width, height);
+  const colorIndex = selectRainbowColorIndex(rgba, width, height, state.overlaySelections?.rainbowFallback ?? 0);
   const color = RAINBOW_CONFIG.colors[colorIndex]?.rgb ?? RAINBOW_CONFIG.colors[0].rgb;
   const output = new Uint8Array(rgba.length);
-  const average = sampleAverageRgb(rgba, width, height);
-  const whiteBalance = getRainbowWhiteBalanceMultipliers(average, 0.2);
-  const tilt1 = RAINBOW_CONFIG.tilt1 / 100;
-  const tilt2 = RAINBOW_CONFIG.tilt2 / 100;
 
   for (let index = 0; index < rgba.length; index += 4) {
-    const y = Math.floor(index / 4 / width);
-    const x = (index / 4) - y * width;
-    const vertical = height > 1 ? y / (height - 1) : 0.5;
-    const horizontal = width > 1 ? x / (width - 1) : 0.5;
-    const tilt = 1 - (Math.abs(vertical - 0.5) * tilt2) - (Math.abs(horizontal - 0.5) * tilt1);
-    const r = clampByte(applyRainbowSoftLight((rgba[index] / 255) * whiteBalance[0], color[0], 0.3) * 255 * tilt);
-    const g = clampByte(applyRainbowSoftLight((rgba[index + 1] / 255) * whiteBalance[1], color[1], 0.3) * 255 * tilt);
-    const b = clampByte(applyRainbowSoftLight((rgba[index + 2] / 255) * whiteBalance[2], color[2], 0.3) * 255 * tilt);
+    const r = clampByte(applyRainbowSoftLight(rgba[index] / 255, color[0], 0.3) * 255);
+    const g = clampByte(applyRainbowSoftLight(rgba[index + 1] / 255, color[1], 0.3) * 255);
+    const b = clampByte(applyRainbowSoftLight(rgba[index + 2] / 255, color[2], 0.3) * 255);
     output[index] = r;
     output[index + 1] = g;
     output[index + 2] = b;
@@ -8436,157 +8587,6 @@ function applyRainbowCameraPass(rgba, width, height) {
   }
 
   return output;
-}
-
-function applyRainbowSoftLight(base, color, alpha) {
-  const clampedBase = Math.max(0, Math.min(1, base));
-  const overlay = color * alpha;
-  if (2 * clampedBase < 1) {
-    return (2 * overlay * clampedBase) + (clampedBase * (1 - alpha));
-  }
-  return alpha - (2 * (1 - clampedBase) * (alpha - overlay)) + (clampedBase * (1 - alpha));
-}
-
-function selectRainbowColorIndex(rgba, width, height) {
-  if (RAINBOW_CONFIG.random !== "2") {
-    return stableOverlayIndex(`${state.sourceName}:rainbow`, RAINBOW_CONFIG.colors.length);
-  }
-
-  const sampleStep = Math.max(1, Math.floor(Math.sqrt((width * height) / 10000)));
-  const bins = new Float32Array(8);
-  let sampleCount = 0;
-
-  for (let y = 0; y < height; y += sampleStep) {
-    for (let x = 0; x < width; x += sampleStep) {
-      const offset = (y * width + x) * 4;
-      const match = rainbowMainColorMatch(rgba[offset] / 255, rgba[offset + 1] / 255, rgba[offset + 2] / 255, x, y, width, height);
-      if (!match) {
-        sampleCount++;
-        continue;
-      }
-
-      bins[match.index] += match.weight;
-      sampleCount++;
-    }
-  }
-
-  let selected = 0;
-  let selectedWeight = 0;
-  for (let index = 1; index < bins.length; index++) {
-    if (bins[index] > selectedWeight) {
-      selected = index;
-      selectedWeight = bins[index];
-    }
-  }
-
-  if (selectedWeight < sampleCount * 0.004) {
-    return 0;
-  }
-
-  return selected === 7 ? 0 : selected - 1;
-}
-
-function rainbowMainColorMatch(r, g, b, x, y, width, height) {
-  const colorHsv = rgbToHsv(r, g, b);
-  const colorLab = rgbToRainbowLab(r, g, b);
-  let minShift = 0.25;
-  let minIndex = 0;
-
-  for (let index = 0; index < RAINBOW_CONFIG.colors.length; index++) {
-    const color = RAINBOW_CONFIG.colors[index].rgb;
-    const colorShift = maxChannelDistance(colorLab, rgbToRainbowLab(color[0], color[1], color[2]));
-    const saturationShift = Math.abs(colorHsv[1] - rgbToHsv(color[0], color[1], color[2])[1]);
-    if (colorShift < minShift && saturationShift < 0.4) {
-      minShift = colorShift;
-      minIndex = index + 1;
-    }
-  }
-
-  if (!minIndex) {
-    return null;
-  }
-
-  const heavy = 1 - Math.hypot((x / Math.max(1, width - 1)) - 0.5, (y / Math.max(1, height - 1)) - 0.5);
-  return {
-    index: minIndex,
-    weight: (1 - (minShift / 0.25) * 0.5) * heavy,
-  };
-}
-
-function sampleAverageRgb(rgba, width, height) {
-  const sampleStep = Math.max(1, Math.floor(Math.sqrt((width * height) / 10000)));
-  let r = 0;
-  let g = 0;
-  let b = 0;
-  let count = 0;
-
-  for (let y = 0; y < height; y += sampleStep) {
-    for (let x = 0; x < width; x += sampleStep) {
-      const offset = (y * width + x) * 4;
-      r += rgba[offset] / 255;
-      g += rgba[offset + 1] / 255;
-      b += rgba[offset + 2] / 255;
-      count++;
-    }
-  }
-
-  return count ? [r / count, g / count, b / count] : [1, 1, 1];
-}
-
-function getRainbowWhiteBalanceMultipliers(rgb, amount) {
-  const luma = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2];
-  return rgb.map((channel) => channel > 0 ? (((luma / channel) - 1) * amount) + 1 : 1);
-}
-
-function rgbToHsv(r, g, b) {
-  const max = Math.max(r, g, b);
-  const min = Math.min(r, g, b);
-  const delta = max - min;
-  let h = 0;
-  if (delta !== 0) {
-    if (max === r) {
-      h = ((g - b) / delta) % 6;
-    } else if (max === g) {
-      h = (b - r) / delta + 2;
-    } else {
-      h = (r - g) / delta + 4;
-    }
-    h /= 6;
-    if (h < 0) {
-      h += 1;
-    }
-  }
-
-  return [h, max === 0 ? 0 : delta / max, max];
-}
-
-function rgbToRainbowLab(r, g, b) {
-  const linear = [r, g, b].map((channel) => (
-    channel > 0.04045 ? Math.pow((channel + 0.055) / 1.055, 2.4) : channel / 12.92
-  ));
-  const x = (linear[0] * 0.4124 + linear[1] * 0.3576 + linear[2] * 0.1805) * 100;
-  const y = (linear[0] * 0.2126 + linear[1] * 0.7152 + linear[2] * 0.0722) * 100;
-  const z = (linear[0] * 0.0193 + linear[1] * 0.1192 + linear[2] * 0.9505) * 100;
-  const lab = xyzToLabComponent(x / 95.047, y / 100, z / 108.883);
-  return [
-    (((116 * lab[1]) - 16) / 100) * 0.78125,
-    (500 * (lab[0] - lab[1])) / 127,
-    (200 * (lab[1] - lab[2])) / 127,
-  ];
-}
-
-function xyzToLabComponent(x, y, z) {
-  return [x, y, z].map((value) => (
-    value > 0.008856 ? Math.pow(value, 1 / 3) : (7.787 * value) + (16 / 116)
-  ));
-}
-
-function maxChannelDistance(a, b) {
-  return Math.max(Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1]), Math.abs(a[2] - b[2]));
-}
-
-function clampByte(value) {
-  return Math.max(0, Math.min(255, Math.round(value)));
 }
 
 function uploadGrainTexture(rgba) {
@@ -8606,7 +8606,7 @@ function uploadGrainTexture(rgba) {
 
 function hasNomoOverlayEffects(options = {}) {
   const includeCameraStack = options.includeCameraStack ?? true;
-  const filter = state.filterMap.get(lookSelect.value);
+  const filter = selectedStackFilter(state.filterMap.get(lookSelect.value));
   const cameraOverlayAssets = filter?.overlayAssets ?? {};
   const hasEnabledFrameAssets = !isFrameDisabledCamera(filter) && Boolean(cameraOverlayAssets.frame?.length);
   return (
@@ -8622,29 +8622,30 @@ function compositeNomoOverlays(rgba, options = {}) {
   const baseCanvas = createCompositeCanvas(rgba, options.width, options.height);
   const context = baseCanvas.getContext("2d");
   const cameraOverlays = state.currentCameraOverlayImages;
+  const effects = {...state.effects, ...selectedStackFilter(state.filterMap.get(lookSelect.value))?.overlaySetEffects};
 
   if (!context) {
     return rgba;
   }
 
-  if (state.effects.nomoGrain.value > 0) {
+  if (effects.nomoGrain.value > 0) {
     const grainImage = pickOverlayImage(cameraOverlays?.grain, state.overlaySelections.grain);
-    drawOverlay(context, grainImage ?? state.nomoOverlayImages?.nomoGrain, state.effects.nomoGrain.value / 10, "overlay");
+    drawOverlay(context, grainImage ?? state.nomoOverlayImages?.nomoGrain, effects.nomoGrain.value / 10, "overlay");
   }
 
-  if (state.effects.dust.value > 0) {
+  if (effects.dust.value > 0) {
     const dustImage = pickOverlayImage(cameraOverlays?.dust ?? state.nomoOverlayImages?.dust, state.overlaySelections.dust);
-    drawOverlay(context, dustImage, state.effects.dust.value / 10, "screen", { flipXY: true });
+    drawOverlay(context, dustImage, effects.dust.value / 10, "screen", { flipXY: true });
   }
 
-  if (state.effects.lightLeak.value > 0) {
+  if (effects.lightLeak.value > 0) {
     const leakImage = pickOverlayImage(cameraOverlays?.leak ?? state.nomoOverlayImages?.lightLeak, state.overlaySelections.lightLeak);
-    drawOverlay(context, leakImage, state.effects.lightLeak.value / 10, "screen");
+    drawOverlay(context, leakImage, effects.lightLeak.value / 10, "screen");
   }
 
-  if (state.effects.vignette.value > 0) {
+  if (effects.vignette.value > 0) {
     const vignetteImage = pickOverlayImage(cameraOverlays?.vignette, state.overlaySelections.vignette);
-    drawOverlay(context, vignetteImage ?? state.nomoOverlayImages?.vignette, state.effects.vignette.value / 10, "multiply", { flipXY: true });
+    drawOverlay(context, vignetteImage ?? state.nomoOverlayImages?.vignette, effects.vignette.value / 10, "multiply", { flipXY: true });
   }
 
   if (options.includeCameraStack ?? true) {
@@ -8655,12 +8656,15 @@ function compositeNomoOverlays(rgba, options = {}) {
 }
 
 function compositeCameraStackOverlays(context, cameraOverlays) {
-  const filter = state.filterMap.get(lookSelect.value);
+  const filter = selectedStackFilter(state.filterMap.get(lookSelect.value));
   if (!filter || !cameraOverlays) {
     return;
   }
 
   for (const effect of filter.filters ?? []) {
+    const only = String(effect.params?.only ?? "").toUpperCase();
+    const landscape = context.canvas.width > context.canvas.height;
+    if (only && only !== (landscape ? "H" : "V")) continue;
     const type = String(effect.type ?? "").toLowerCase();
     if (type === "frame") {
       if (!isFrameDisabledCamera(filter)) {
@@ -8669,23 +8673,19 @@ function compositeCameraStackOverlays(context, cameraOverlays) {
     } else if (type === "blend") {
       drawOverlayList(context, cameraOverlays.blend, effect, blendModeFromCameraEffect(effect));
     } else if (type === "water") {
-      drawOverlayList(context, cameraOverlays.water, effect, "screen");
+      drawOverlayList(context, cameraOverlays.water, effect, "nomo-soft-light");
     }
   }
 }
 
 function isFrameDisabledCamera(filter) {
-  return filter?.name === "McDonald’s"
-    || filter?.id === 49
-    || filter?.name === "620 B"
-    || filter?.id === 51;
+  if (filter?.universalOverlay) return false;
+  return false;
 }
 
 function isFrameCroppedToPhotoCamera(filter) {
-  return filter?.id === 49
-    || filter?.id === 50
-    || filter?.name === "McDonald’s"
-    || filter?.name === "Lunar Rabbits";
+  if (filter?.universalOverlay) return false;
+  return false;
 }
 
 function isSourceAspectBlendCamera(filter) {
@@ -8693,13 +8693,14 @@ function isSourceAspectBlendCamera(filter) {
 }
 
 function drawFrameOverlayList(context, images, effect, filter) {
+  images = overlayImagesForEffect(images, effect);
   if (!images?.length) {
     return;
   }
 
-  const value = Number(effect.value ?? effect.params?.v ?? 10);
-  const alpha = Number.isFinite(value) ? Math.min(1, Math.max(0, value / 10)) : 1;
-  const image = pickOverlayImage(images, stableOverlayIndex(effect.raw, images.length));
+  const alpha = cameraEffectAlpha(effect);
+  const image = pickOverlayImage(images, filter?.randomizedOverlaySet || [22, 42, 48, 51].includes(filter?.id)
+    ? state.overlaySelections.stackTransform : stableOverlayIndex(effect.raw, images.length));
 
   const region = parseFrameRegion(effect.params?.region);
 
@@ -8719,18 +8720,20 @@ function drawFrameOverlayList(context, images, effect, filter) {
 }
 
 function drawOverlayList(context, images, effect, blendMode) {
+  images = overlayImagesForEffect(images, effect);
   if (!images?.length) {
     return;
   }
 
-  const value = Number(effect.value ?? effect.params?.v ?? 10);
-  const alpha = Number.isFinite(value) ? Math.min(1, Math.max(0, value / 10)) : 1;
-  const image = pickOverlayImage(images, stableOverlayIndex(effect.raw, images.length));
+  const alpha = cameraEffectAlpha(effect);
+  const filter = selectedStackFilter(state.filterMap.get(lookSelect.value));
+  const index = filter?.randomizedOverlaySet || [22, 42, 48, 51].includes(filter?.id)
+    ? state.overlaySelections.stackTransform : stableOverlayIndex(effect.raw, images.length);
+  const image = pickOverlayImage(images, index);
   if (effect.params?.replace === "1") {
     drawReplaceBlendOverlay(context, image, alpha);
     return;
   }
-  const filter = state.filterMap.get(lookSelect.value);
   drawOverlay(context, image, alpha, blendMode, {
     fit: isSourceAspectBlendCamera(filter) && String(effect.params?.fillmode ?? "").toLowerCase() === "fill" ? "cover" : "stretch",
     tiled: effect.params?.fillmode === "tiled",
@@ -8758,7 +8761,7 @@ function parseFrameRegion(regionValue) {
     return null;
   }
 
-  const [sourceWidth, left, top, sourceHeight, right, bottom] = values;
+  const [sourceWidth, left, right, sourceHeight, top, bottom] = values;
   if (!sourceWidth || !sourceHeight || left + right >= sourceWidth || top + bottom >= sourceHeight) {
     return null;
   }
@@ -8889,6 +8892,29 @@ function pickOverlayImage(images, index = 0) {
   return images[Math.abs(index) % images.length];
 }
 
+function overlayImagesForEffect(images, effect) {
+  const names = String(effect.params?.name ?? "").split("|").map((name) => name.trim()).filter(Boolean);
+  if (!names.length) return images;
+  const stem = (path) => decodeURIComponent(String(path).split("/").pop().split(/[?#]/)[0]).replace(/\.[^.]+$/, "").toLowerCase();
+  const selected = [];
+  for (const name of names) {
+    for (const image of images ?? []) {
+      if (image && stem(image.src) === stem(name) && !selected.includes(image)) selected.push(image);
+    }
+  }
+  return selected;
+}
+
+function cameraEffectAlpha(effect) {
+  const type = String(effect.type ?? "").toLowerCase();
+  if (type === "frame") return 1;
+  const blend = type === "blend";
+  const mode = String(effect.params?.mode ?? "normal").toLowerCase();
+  if (blend && ["screen", "srcover", "source-over"].includes(mode)) return 1;
+  const value = Number(effect.value ?? effect.params?.v ?? (blend ? 1 : 10));
+  return Number.isFinite(value) ? Math.min(1, Math.max(0, blend ? value : value / 10)) : 1;
+}
+
 function stableOverlayIndex(value, length) {
   if (!length) {
     return 0;
@@ -8924,6 +8950,26 @@ function createCompositeCanvas(rgba, width = canvas.width, height = canvas.heigh
 
 function drawOverlay(context, image, alpha, blendMode, options = {}) {
   if (!image || alpha <= 0) {
+    return;
+  }
+
+  if (blendMode === "nomo-soft-light") {
+    const texture = document.createElement("canvas");
+    texture.width = context.canvas.width;
+    texture.height = context.canvas.height;
+    const textureContext = texture.getContext("2d");
+    drawOverlay(textureContext, image, 1, "source-over", options);
+    const base = context.getImageData(0, 0, texture.width, texture.height);
+    const overlay = textureContext.getImageData(0, 0, texture.width, texture.height).data;
+    for (let i = 0; i < base.data.length; i += 4) {
+      const amount = alpha * overlay[i + 3] / 255;
+      for (let c = 0; c < 3; c++) {
+        const b = base.data[i + c] / 255;
+        const o = overlay[i + c] / 255;
+        base.data[i + c] = 255 * (b + amount * (b * b + 2 * o * b * (1 - b) - b));
+      }
+    }
+    context.putImageData(base, 0, 0);
     return;
   }
 
@@ -9011,14 +9057,17 @@ function resetControls() {
   }
 
   intensitySlider.value = defaults.intensity;
+  const overrides = readCameraEffectOverrides();
+  delete overrides[lookSelect.value];
+  try {
+    localStorage.setItem("kono-camera-effect-overrides", JSON.stringify(overrides));
+    localStorage.setItem(`kono-camera-effects:${lookSelect.value}`, "{}");
+  }
+  catch (error) { console.warn("Unable to reset stored camera effects", error); }
   applyFilterEffectDefaults(lookSelect.value);
-  state.importedEffects.spektraGrain.enabled = SPEKTRA_GRAIN_EFFECT.defaultEnabled;
-  state.importedEffects.spektraGrain.preset = SPEKTRA_GRAIN_EFFECT.defaultPreset;
-  state.importedEffects.spektraGrain.mode = SPEKTRA_GRAIN_EFFECT.defaultMode;
   syncIntensityControlState();
   updateEffectControlState();
   syncEffectInputs();
-  syncImportedEffectInputs();
   setEditsVisibility(true);
   renderImageAfterSettingsChange();
 }
@@ -9039,10 +9088,45 @@ function applyFilterEffectDefaults(filename) {
     }
   }
 
-  state.effects.nomoGrain.value = DEFAULT_NOMO_GRAIN_VALUE;
-  state.effects.nomoGrain.enabled = DEFAULT_NOMO_GRAIN_VALUE !== getEffectById("nomoGrain").defaultValue;
+  state.effects.nomoGrain.value = ["ektar100", "lithprint", "funsaver800", "kodakFunsaverV1", "kodakFunsaverFlashV1"].includes(state.filterMap.get(filename)?.recipe)
+    ? (filterDefaults?.nomoGrain ?? 2) : DEFAULT_NOMO_GRAIN_VALUE;
+  state.effects.nomoGrain.enabled = state.effects.nomoGrain.value !== getEffectById("nomoGrain").defaultValue;
+
+  applyStoredCameraEffectOverrides(filename, state.effects);
 
   rerollOverlaySelections();
+}
+
+function readCameraEffectOverrides() {
+  try {
+    const value = JSON.parse(localStorage.getItem("kono-camera-effect-overrides") || "{}");
+    return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+  } catch { return {}; }
+}
+
+function persistCameraEffectOverrides() {
+  cameraSamples?.invalidate();
+  try { localStorage.setItem(`kono-camera-effects:${lookSelect.value}`, JSON.stringify(cloneEffectsState(state.effects))); }
+  catch (error) { console.warn("Unable to persist camera effects", error); }
+}
+
+function applyStoredCameraEffectOverrides(filename, effects) {
+  let saved;
+  try {
+    const value = localStorage.getItem(`kono-camera-effects:${filename}`);
+    saved = value === null ? readCameraEffectOverrides()[filename] : JSON.parse(value);
+  } catch { return; }
+  if (!saved || typeof saved !== "object") return;
+  for (const [id, current] of Object.entries(effects)) {
+    const entry = saved[id];
+    const definition = getEffectById(id);
+    if (!entry || typeof entry.enabled !== "boolean" || !definition) continue;
+    if (definition.kind === "toggle") current.enabled = entry.enabled;
+    else if (Number.isFinite(entry.value) && entry.value >= definition.min && entry.value <= definition.max) {
+      current.enabled = entry.enabled;
+      current.value = entry.value;
+    }
+  }
 }
 
 function downloadImage() {
@@ -9050,7 +9134,7 @@ function downloadImage() {
     return;
   }
 
-  renderImage({ includeSpektraGrain: true });
+  renderImage();
   const selected = state.filterMap.get(lookSelect.value);
   const link = document.createElement("a");
   link.href = canvas.toDataURL("image/jpeg", JPEG_EXPORT_QUALITY);
@@ -9074,18 +9158,7 @@ function toggleEditsVisibility() {
 }
 
 function renderImageAfterSettingsChange() {
-  window.clearTimeout(state.spektraRenderTimer);
-  renderImage({ includeSpektraGrain: false });
-
-  if (!state.importedEffects.spektraGrain.enabled || state.cameraActive) {
-    return;
-  }
-
-  state.spektraRenderTimer = window.setTimeout(() => {
-    ensureSpektraProfileLoaded()
-      .then(() => renderImage({ includeSpektraGrain: true }))
-      .catch((error) => console.error(error));
-  }, 650);
+  renderImage();
 }
 
 function resetCanvasView() {
@@ -9162,21 +9235,27 @@ function stopCanvasPan(event) {
 }
 
 function handleCameraSwipeStart(event) {
+  if(cameraNavigation)return;
   if (!beginCameraSwipe(event.clientX, event.clientY, event.pointerId, event.target, event.currentTarget)) {
     return;
   }
 }
 
 function handleCameraSwipeMove(event) {
+  if(cameraNavigation)return;
   moveCameraSwipe(event.clientX, event.clientY, event.pointerId, event);
 }
 
 function handleCameraSwipeEnd(event) {
+  if(cameraNavigation)return;
   endCameraSwipe(event.pointerId, event.currentTarget);
 }
 
 function isCameraSwipeBlockedTarget(target) {
   if (!(target instanceof Element)) {
+    return false;
+  }
+  if (target.closest("#cameraPreviewGalleryButton")) {
     return false;
   }
   if (target.closest(".camera-list-drawer")) {
@@ -9205,6 +9284,9 @@ function enterWarmGalleryMode(options = {}, reason = "camera-gallery-open", star
   const alreadyDeferred = state.cameraGalleryDeferred;
   const shouldCountWarmOpen = !alreadyDeferred || options.countWarmOpen === true;
   state.cameraGalleryDeferred = true;
+  setCameraGalleryDeferred(true);
+  state.galleryOrientationRequested = true;
+  syncGalleryOrientation();
   if (shouldCountWarmOpen) {
     state.debug.warmGalleryOpenCount += 1;
     state.debug.lastWarmGalleryOpenMs = Math.round(startedAt ? performance.now() - startedAt : CAMERA_GALLERY_TRANSITION_MS);
@@ -9223,9 +9305,13 @@ function enterWarmGalleryMode(options = {}, reason = "camera-gallery-open", star
     nativeReady: state.nativeCameraReady,
   });
 
-  state.cameraGalleryStopTimer = window.setTimeout(() => {
+  state.cameraGalleryStopTimer = window.setTimeout(function stopWarmCamera() {
     state.cameraGalleryStopTimer = 0;
-    if (!state.cameraActive || !state.cameraGalleryDeferred || state.cameraCaptureInProgress) {
+    if (!state.cameraActive || !state.cameraGalleryDeferred) {
+      return;
+    }
+    if (state.cameraCaptureInProgress) {
+      state.cameraGalleryStopTimer = window.setTimeout(stopWarmCamera, 500);
       return;
     }
     state.cameraGalleryDeferred = false;
@@ -9248,45 +9334,33 @@ function returnFromWarmGallery(reason = "gallery-camera-open") {
 
   clearCameraGalleryTransitionTimer();
   clearCameraGalleryStopTimer();
+  clearGalleryCameraReturnTimer();
   state.pendingCameraStopOptions = null;
+  // Cover the camera with the gallery until the preferred native geometry is ready.
+  document.body.classList.add("gallery-camera-returning");
+  state.galleryCameraReturnWarm = true;
+  state.galleryCameraReturnWaitingLogged = false;
+  state.galleryCameraReturnRevealStarted = false;
+  state.galleryCameraReturnRevealAt = 0;
+  state.cameraGalleryDeferred = false;
+  setCameraGalleryDeferred(false);
+  setCameraGalleryPeek(false);
   mobileGallery.style.transition = "";
-  mobileGallery.style.transform = "";
+  mobileGallery.style.transform = "translate3d(0, 0, 0)";
   const startedAt = performance.now();
-  state.cameraGalleryTransitioning = true;
-  state.cameraGalleryOpenStartedAt = startedAt;
-  const transitionToken = state.cameraGalleryTransitionToken;
-  workspace.style.transition = `transform ${CAMERA_GALLERY_TRANSITION_MS}ms cubic-bezier(0.2, 0.8, 0.2, 1)`;
-  workspace.style.transform = "translate3d(0, 0, 0)";
-  animateNativePreviewOffsetTo(0, CAMERA_GALLERY_TRANSITION_MS);
+  state.cameraGalleryTransitioning = false;
+  state.cameraGalleryOpenStartedAt = 0;
+  workspace.style.transition = "";
+  workspace.style.transform = "";
+  resetNativePreviewOffsetNow();
+  updateMobileCameraState();
   debugEvent("gallery-camera-transition:warm-start", {
     reason,
     nativeActive: state.nativeCameraActive,
     nativeReady: state.nativeCameraReady,
   });
 
-  window.setTimeout(() => {
-    if (transitionToken !== state.cameraGalleryTransitionToken) {
-      return;
-    }
-    workspace.style.transition = "";
-    workspace.style.transform = "";
-    mobileGallery.style.transition = "";
-    mobileGallery.style.transform = "";
-    state.cameraGalleryTransitioning = false;
-    state.cameraGalleryDeferred = false;
-    state.cameraGalleryOpenStartedAt = 0;
-    setCameraGalleryPeek(false);
-    setCameraGalleryDeferred(false);
-    updateMobileCameraState();
-    state.debug.warmGalleryReturnCount += 1;
-    state.debug.lastWarmGalleryReturnMs = Math.round(performance.now() - startedAt);
-    debugEvent("gallery-camera-transition:warm-end", {
-      reason,
-      ms: Math.round(performance.now() - startedAt),
-      nativeActive: state.nativeCameraActive,
-      nativeReady: state.nativeCameraReady,
-    });
-  }, CAMERA_GALLERY_TRANSITION_MS);
+  scheduleGalleryCameraReturnFinish(state.galleryCameraReturnToken, reason, startedAt);
   return true;
 }
 
@@ -9373,6 +9447,8 @@ function scheduleGalleryWarmAfterTransitionStart(reason, transitionToken) {
 }
 
 function openGalleryFromCamera(options = {}) {
+  if(!state.cameraGalleryDeferred && !state.cameraGalleryTransitioning)state.galleryEntryCameraAngle=cameraPageAngle;
+  mobileGallery.querySelector(".mobile-gallery__header").style.transform = "";
   if (!isMobileView()) {
     stopCamera(options);
     return;
@@ -9399,54 +9475,23 @@ function openGalleryFromCamera(options = {}) {
     return false;
   }
 
+  if (state.cameraPendingCaptureCount > 0 && !options.force) {
+    state.pendingCameraStopOptions = { deferredGallery: true, skipGalleryLoad: true, reason };
+    debugEvent("camera-gallery-transition:pending-queued-captures", {
+      reason,
+      queued: state.cameraPendingCaptureCount,
+    });
+    drainPendingCameraCaptures();
+    return true;
+  }
+
   setNativeCloudSyncMode("gallery");
 
   if (state.cameraCaptureInProgress && !options.force) {
     primeGalleryDuringCapture(reason);
-    state.pendingCameraStopOptions = {
-      deferredGallery: true,
-      skipGalleryLoad: true,
-      reason,
-    };
-    debugEvent("camera-gallery-transition:pending-capture", {
-      reason,
-      deferred: true,
-    });
-    setStatus("Finishing capture before opening gallery.");
-    if (!state.cameraGalleryTransitioning && !state.cameraGalleryDeferred && state.cameraActive) {
-      clearCameraGalleryTransitionTimer();
-      state.cameraGalleryTransitioning = true;
-      state.cameraGalleryDeferred = true;
-      setCameraListOpen(false);
-      setFavoriteCameraDrawerOpen(false);
-      setCameraGalleryPeek(true);
-      setCameraGalleryDeferred(true);
-      workspace.style.transition = `transform ${CAMERA_GALLERY_TRANSITION_MS}ms cubic-bezier(0.2, 0.8, 0.2, 1)`;
-      workspace.style.transform = "translate3d(0, -100svh, 0)";
-      animateNativePreviewOffsetTo(-window.innerHeight, CAMERA_GALLERY_TRANSITION_MS);
-
-      const transitionToken = state.cameraGalleryTransitionToken;
-      scheduleGalleryWarmAfterTransitionStart(reason, transitionToken);
-      state.cameraGalleryTransitionTimer = window.setTimeout(() => {
-        if (transitionToken !== state.cameraGalleryTransitionToken) {
-          return;
-        }
-        state.cameraGalleryTransitionTimer = 0;
-        state.cameraGalleryTransitioning = false;
-        workspace.style.transition = "";
-        debugEvent("camera-gallery-transition:deferred-visible", {
-          reason,
-          ms: Math.round(performance.now() - transitionStartedAt),
-          galleryLoaded: state.galleryLoaded,
-          rendered: state.galleryRenderedCount,
-        });
-      }, CAMERA_GALLERY_TRANSITION_MS);
-    }
-    updateMobileCameraState();
-    return;
   }
 
-  if ((!state.cameraActive && !state.cameraStarting) || state.cameraGalleryTransitioning) {
+  if ((!state.cameraActive && !state.cameraStarting) || state.cameraGalleryTransitioning || state.cameraGalleryDeferred) {
     state.mobileSettingsOpen = false;
     updateMobileCameraState();
     return;
@@ -9485,6 +9530,14 @@ function openGalleryFromCamera(options = {}) {
 }
 
 function openCameraFromGallery(options = {}) {
+  state.zoomAnnouncementPending = true;
+  if (state.cameraOrientationSettling) return;
+  if (getNativePlatform() === "android" && window.innerWidth > window.innerHeight) {
+    settleCameraOrientationBeforeReturn(options);
+    return;
+  }
+  state.galleryOrientationRequested = false;
+  syncGalleryOrientation();
   setNativeCloudSyncMode("camera");
   if (!isMobileView()) {
     startCamera().catch((error) => console.error(error));
@@ -9504,6 +9557,7 @@ function openCameraFromGallery(options = {}) {
   }
 
   clearGalleryCameraReturnTimer();
+  state.galleryCameraReturnWarm = false;
   state.galleryCameraReturnWaitingLogged = false;
   state.galleryCameraReturnRevealStarted = false;
   state.galleryCameraReturnRevealAt = 0;
@@ -9526,7 +9580,56 @@ function openCameraFromGallery(options = {}) {
   scheduleGalleryCameraReturnFinish(nextReturnToken, reason, returnStartedAt);
 }
 
+async function settleCameraOrientationBeforeReturn(options) {
+  const token = ++state.cameraOrientationSettleToken;
+  document.body.classList.add("gallery-return-rotated");
+  state.cameraOrientationSettling = true;
+  state.galleryOrientationRequested = false;
+  clearCameraGalleryStopTimer();
+  syncGalleryOrientation();
+  const startedAt = performance.now();
+  let stableSince = 0;
+  let lastSize = "";
+  let ready = false;
+  try {
+    while (token === state.cameraOrientationSettleToken
+      && document.visibilityState !== "hidden" && performance.now() - startedAt < 1500) {
+      await new Promise((resolve) => window.setTimeout(resolve, 25));
+      if (window.innerHeight >= window.innerWidth) {
+        const size = `${window.innerWidth}x${window.innerHeight}`;
+        if (lastSize !== size) stableSince = performance.now();
+        lastSize = size;
+        if (performance.now() - stableSince >= 100) {
+          ready = true;
+          break;
+        }
+      } else {
+        stableSince = 0;
+        lastSize = "";
+      }
+    }
+  } finally {
+    if (token === state.cameraOrientationSettleToken) state.cameraOrientationSettling = false;
+  }
+  if (token !== state.cameraOrientationSettleToken || document.visibilityState === "hidden") return;
+  debugEvent("gallery-camera-transition:orientation-settled", {
+    ready, ms: Math.round(performance.now() - startedAt),
+    width: window.innerWidth, height: window.innerHeight,
+  });
+  if (ready && document.visibilityState !== "hidden") {
+    resyncNativeCameraPreview("gallery-return-orientation");
+    openCameraFromGallery(options);
+  } else {
+    // Leave the gallery usable if Android did not deliver its layout change.
+    document.body.classList.remove("gallery-return-rotated");
+    state.galleryOrientationRequested = true;
+    syncGalleryOrientation();
+  }
+}
+
 function openGalleryFromSettings() {
+  state.galleryOrientationRequested = true;
+  mobileGallery.querySelector(".mobile-gallery__header").style.transform = "";
   setNativeCloudSyncMode("gallery");
   state.mobileSettingsOpen = false;
   state.mobileSettingsReturnPage = "gallery";
@@ -9535,6 +9638,20 @@ function openGalleryFromSettings() {
 }
 
 function handleInAppBack() {
+  if(quickCameraSettings?.isOpen()){quickCameraSettings.close();return;}
+  if(state.videoMode) {
+    if(state.videoCaptureInProgress)stopNativeVideoRecording('back').catch(console.error);
+    else toggleVideoMode();
+    return;
+  }
+  if(stylePreviewBrowser?.isOpen()){stylePreviewBrowser.close();return;}
+  if(cameraSamplePicker) {leaveCameraSamplePicker();return;}
+  if(cameraBrowser?.isOpen()) {setCameraListOpen(false);return;}
+  if (overlayBrowser?.isOpen()) { overlayBrowser.close();return; }
+  if (state.viewfinderExpanded) {
+    setViewfinderExpanded(false);
+    return;
+  }
   debugEvent("navigation:back", {
     viewer: Boolean(state.selectedGalleryItem),
     selection: state.gallerySelectionMode,
@@ -9583,6 +9700,8 @@ function handleInAppBack() {
 }
 
 function prepareCameraReturnFromGallery(reason = "gallery-swipe-prewarm") {
+  // A tentative swipe must not bind a portrait preview into a landscape window.
+  if (state.cameraOrientationSettling || (getNativePlatform() === "android" && window.innerWidth > window.innerHeight)) return;
   if (!isMobileView() || state.gallerySwipe.prewarmStarted || state.cameraActive || state.cameraStarting) {
     return;
   }
@@ -9649,7 +9768,8 @@ function scheduleGalleryCameraReturnFinish(token, reason, startedAt) {
     const elapsed = performance.now() - startedAt;
     const cameraUiReady = state.cameraActive || state.cameraStarting;
     const expectsNativePreview = isNativeCameraAvailable() && !USE_WEB_FILTERED_CAMERA_PREVIEW;
-    const cameraRevealReady = cameraUiReady && (!expectsNativePreview || state.nativeCameraReady);
+    const cameraRevealReady = cameraUiReady && (!expectsNativePreview || state.nativeCameraReady)
+      && !state.nativeExpandedPreviewPending;
     if (cameraUiReady && expectsNativePreview && !state.nativeCameraReady && !state.galleryCameraReturnWaitingLogged) {
       state.galleryCameraReturnWaitingLogged = true;
       debugEvent("gallery-camera-transition:waiting-native", {
@@ -9696,6 +9816,7 @@ function startGalleryCameraReturnReveal(token, reason, startedAt, timedOut = fal
 }
 
 function finishGalleryCameraReturn(token, reason = "gallery-camera-open", startedAt = performance.now()) {
+  cameraSamples?.setActive(Boolean(cameraBrowser?.isOpen() || cameraSamplePicker));
   if (token !== state.galleryCameraReturnToken) {
     return;
   }
@@ -9710,11 +9831,26 @@ function finishGalleryCameraReturn(token, reason = "gallery-camera-open", starte
   state.gallerySwipe.prewarmStartedAt = 0;
   state.gallerySwipe.prewarmToken = 0;
   document.body.classList.remove("gallery-camera-returning");
+  document.body.classList.remove("gallery-return-rotated");
+  state.galleryOrientationRequested = false;
+  updateMobileCameraState();
+  announceZoomLevel();
   mobileGallery.style.transition = "";
   mobileGallery.style.transform = "";
-  state.debug.coldGalleryReturnCount += 1;
-  state.debug.lastColdGalleryReturnMs = Math.round(performance.now() - startedAt);
-  debugEvent("gallery-camera-transition:end", {
+  if(cameraSamplePickerReturning) {
+    cameraSamplePickerReturning=false;
+    cameraBrowser.resume();state.cameraListOpen=true;cameraSamples.setActive(true);
+  }
+  const warm = Boolean(state.galleryCameraReturnWarm);
+  state.galleryCameraReturnWarm = false;
+  if (warm) {
+    state.debug.warmGalleryReturnCount += 1;
+    state.debug.lastWarmGalleryReturnMs = Math.round(performance.now() - startedAt);
+  } else {
+    state.debug.coldGalleryReturnCount += 1;
+    state.debug.lastColdGalleryReturnMs = Math.round(performance.now() - startedAt);
+  }
+  debugEvent(warm ? "gallery-camera-transition:warm-end" : "gallery-camera-transition:end", {
     reason,
     ms: Math.round(performance.now() - startedAt),
     cameraActive: state.cameraActive,
@@ -9725,176 +9861,18 @@ function finishGalleryCameraReturn(token, reason = "gallery-camera-open", starte
 }
 
 function setCameraListOpen(open) {
-  state.cameraListOpen = Boolean(open && state.cameraActive && isMobileView());
-  if (state.cameraListOpen && state.favoriteCameraDrawerOpen) {
-    setFavoriteCameraDrawerOpen(false);
-  }
-  document.body.classList.toggle("camera-list-open", state.cameraListOpen);
-  cameraListDrawer.setAttribute("aria-hidden", String(!state.cameraListOpen));
+  if(open)quickCameraSettings?.close();
+  state.cameraListOpen = Boolean(cameraBrowser && open && state.cameraActive && isMobileView());
+  if (state.cameraListOpen) cameraBrowser.open();
+  else cameraBrowser?.close();
 }
 
 function setFavoriteCameraDrawerOpen(open) {
-  state.favoriteCameraDrawerOpen = Boolean(open && state.cameraActive && isMobileView());
-  if (state.favoriteCameraDrawerOpen && state.cameraListOpen) {
-    setCameraListOpen(false);
-  }
-  document.body.classList.toggle("favorite-camera-drawer-open", state.favoriteCameraDrawerOpen);
-  favoriteCameraDrawer?.setAttribute("aria-hidden", String(!state.favoriteCameraDrawerOpen));
-  if (state.favoriteCameraDrawerOpen) {
-    renderFavoriteCameraDrawer();
-    loadGalleryOnDemand()
-      .then(() => {
-        if (state.favoriteCameraDrawerOpen) {
-          renderFavoriteCameraDrawer();
-        }
-      })
-      .catch((error) => console.error(error));
-  } else {
-    clearFavoriteCameraObjectUrls();
-  }
+  if (open) setCameraListOpen(true);
 }
 
 function syncCameraListSelection() {
-  const selected = state.randomCameraEnabled ? RANDOM_CAMERA_FILENAME : lookSelect.value;
-  const favoritesKey = Array.from(state.favoriteCameraFilenames).sort().join("|");
-  const nextKey = `${selected}::${favoritesKey}`;
-  if (state.cameraListSelectionKey === nextKey) {
-    syncFavoriteCameraSelection();
-    return;
-  }
-  state.cameraListSelectionKey = nextKey;
-  for (const button of cameraList.querySelectorAll(".camera-list__item")) {
-    button.classList.toggle("is-selected", button.dataset.filename === selected);
-  }
-  for (const button of cameraList.querySelectorAll(".camera-list__favorite")) {
-    const favorite = state.favoriteCameraFilenames.has(button.dataset.filename);
-    button.classList.toggle("is-favorite", favorite);
-    button.setAttribute("aria-pressed", String(favorite));
-    button.textContent = favorite ? "★" : "☆";
-  }
-  syncFavoriteCameraSelection();
-}
-
-function syncFavoriteCameraSelection() {
-  if (!favoriteCameraGrid) {
-    return;
-  }
-  for (const card of favoriteCameraGrid.querySelectorAll(".favorite-camera-card")) {
-    const selected = !state.randomCameraEnabled && card.dataset.filename === lookSelect.value;
-    card.classList.toggle("is-selected", selected);
-    card.setAttribute("aria-current", selected ? "true" : "false");
-  }
-}
-
-function toggleFavoriteCamera(filename) {
-  if (!state.filterMap.has(filename)) {
-    return;
-  }
-
-  if (state.favoriteCameraFilenames.has(filename)) {
-    state.favoriteCameraFilenames.delete(filename);
-  } else {
-    state.favoriteCameraFilenames.add(filename);
-  }
-  writeStoredFavoriteCameras();
-  populateCameraDrawerList(state.filters);
-  syncCameraListSelection();
-  renderFavoriteCameraDrawer();
-}
-
-function clearFavoriteCameraObjectUrls() {
-  for (const url of state.favoriteCameraObjectUrls) {
-    URL.revokeObjectURL(url);
-  }
-  state.favoriteCameraObjectUrls = [];
-}
-
-function findLatestGalleryItemForCamera(filter) {
-  if (!filter) {
-    return null;
-  }
-
-  return state.galleryItems.find((item) => {
-    if (item.cameraName === filter.name) {
-      return true;
-    }
-    const filename = String(item.filename ?? "");
-    return Boolean(filter.filename && filename.includes(filter.filename));
-  }) ?? null;
-}
-
-function getFavoriteCameraThumbnailUrl(item) {
-  if (!item) {
-    return "";
-  }
-  if (item.thumbnailFileUrl) {
-    return getGalleryFileUrl(item.thumbnailFileUrl, item.cacheBust);
-  }
-  if (item.thumbnailBlob) {
-    const url = URL.createObjectURL(item.thumbnailBlob);
-    state.favoriteCameraObjectUrls.push(url);
-    return url;
-  }
-  if (item.fileUrl) {
-    return getGalleryFileUrl(item.fileUrl, item.cacheBust);
-  }
-  if (item.blob) {
-    const url = URL.createObjectURL(item.blob);
-    state.favoriteCameraObjectUrls.push(url);
-    return url;
-  }
-  return "";
-}
-
-function renderFavoriteCameraDrawer() {
-  if (!favoriteCameraGrid) {
-    return;
-  }
-
-  clearFavoriteCameraObjectUrls();
-  favoriteCameraGrid.innerHTML = "";
-  const favoriteFilters = state.filters.filter((filter) => state.favoriteCameraFilenames.has(filter.filename));
-
-  if (!favoriteFilters.length) {
-    const empty = document.createElement("p");
-    empty.className = "favorite-camera-grid__empty";
-    empty.textContent = "Star cameras in the camera list.";
-    favoriteCameraGrid.append(empty);
-    return;
-  }
-
-  for (const filter of favoriteFilters) {
-    const item = findLatestGalleryItemForCamera(filter);
-    const thumbnailUrl = getFavoriteCameraThumbnailUrl(item);
-    const card = document.createElement("button");
-    card.type = "button";
-    card.className = `favorite-camera-card${thumbnailUrl ? "" : " favorite-camera-card--empty"}`;
-    card.dataset.filename = filter.filename;
-    const selected = !state.randomCameraEnabled && lookSelect.value === filter.filename;
-    card.classList.toggle("is-selected", selected);
-    card.setAttribute("aria-current", selected ? "true" : "false");
-    card.addEventListener("click", () => {
-      if (state.cameraSwipe.suppressNextListClick) {
-        state.cameraSwipe.suppressNextListClick = false;
-        return;
-      }
-      handleFilterSelection(filter.filename);
-      setFavoriteCameraDrawerOpen(false);
-    });
-
-    if (thumbnailUrl) {
-      const image = document.createElement("img");
-      image.alt = "";
-      image.loading = "lazy";
-      image.src = thumbnailUrl;
-      card.append(image);
-    }
-
-    const name = document.createElement("span");
-    name.textContent = filter.name;
-    card.append(name);
-    favoriteCameraGrid.append(card);
-  }
+  cameraBrowser?.refresh();
 }
 
 function beginCameraSwipe(clientX, clientY, pointerId, target, captureTarget) {
@@ -9917,6 +9895,7 @@ function beginCameraSwipe(clientX, clientY, pointerId, target, captureTarget) {
   if (
     !state.cameraSwipe.startedInCameraList
     && !state.cameraSwipe.startedInFavoriteDrawer
+    && !(target instanceof Element && target.closest("#cameraPreviewGalleryButton"))
     && captureTarget?.setPointerCapture
     && typeof pointerId === "number"
   ) {
@@ -9944,7 +9923,8 @@ function moveCameraSwipe(clientX, clientY, pointerId, event) {
       return;
     }
     if (state.cameraSwipe.axis === "vertical") {
-      setCameraGalleryPeek(true);
+      state.cameraSwipe.verticalDirection = deltaY > 0 ? 'down' : 'up';
+      if (deltaY < 0) setCameraGalleryPeek(true);
     }
   }
 
@@ -9966,6 +9946,12 @@ function moveCameraSwipe(clientX, clientY, pointerId, event) {
   }
 
   if (state.cameraSwipe.axis !== "vertical") {
+    return;
+  }
+
+  if (state.cameraSwipe.verticalDirection === 'down') {
+    state.cameraSwipe.distance = Math.max(0, deltaY);
+    if (state.cameraSwipe.distance > 8) event.preventDefault();
     return;
   }
 
@@ -10022,10 +10008,13 @@ function endCameraSwipe(pointerId, captureTarget) {
   const shouldCloseCameraList = axis === "horizontal" && gesturesAllowed && state.cameraListOpen && state.cameraSwipe.distance > horizontalThreshold;
   const shouldCloseFavoriteDrawer = axis === "horizontal" && gesturesAllowed && state.favoriteCameraDrawerOpen && state.cameraSwipe.distance > horizontalThreshold;
   const shouldOpenGallery = axis === "vertical"
+    && state.cameraSwipe.verticalDirection !== 'down'
     && gesturesAllowed
     && !state.cameraListOpen
     && !state.favoriteCameraDrawerOpen
     && state.cameraSwipe.distance > Math.min(140, window.innerHeight * 0.18);
+  const shouldOpenOverlays = axis === 'vertical' && state.cameraSwipe.verticalDirection === 'down'
+    && gesturesAllowed && state.cameraSwipe.distance > Math.min(100, window.innerHeight * .15);
   state.cameraSwipe.active = false;
   state.cameraSwipe.pointerId = null;
   state.cameraSwipe.axis = null;
@@ -10036,6 +10025,11 @@ function endCameraSwipe(pointerId, captureTarget) {
     captureTarget.releasePointerCapture(pointerId);
   }
   workspace.style.transition = "transform 220ms ease";
+
+  if (shouldOpenOverlays) {
+    workspace.style.transform = '';setCameraGalleryPeek(false);
+    animateNativePreviewOffsetTo(0,160);openPhotoOverlayBrowser();return;
+  }
 
   if (shouldOpenCameraList || shouldCloseCameraList || shouldOpenFavoriteDrawer || shouldCloseFavoriteDrawer) {
     state.cameraSwipe.suppressNextListClick = (shouldCloseCameraList || shouldCloseFavoriteDrawer) && state.cameraSwipe.distance > 8;
@@ -10101,11 +10095,14 @@ function handleCameraSwipeTouchEnd(event) {
 }
 
 function handleGallerySwipeStart(event) {
+  if(cameraSamplePicker || galleryHoldMenu?.isOpen())return;
   if (
     !isMobileView()
     || (state.cameraActive && !state.cameraGalleryDeferred)
-    || mobileGallery.scrollTop > 0
-    || window.scrollY > 0
+    || (!isGalleryLandscapeLayout() && (mobileGallery.scrollTop > 0 || window.scrollY > 0))
+    || state.gallerySelectionMode
+    || event.target.closest?.("input, select")
+    || (event.target.closest?.("button") && !event.target.closest?.(".mobile-gallery__item"))
     || state.gallerySwipe.active
   ) {
     return;
@@ -10115,8 +10112,15 @@ function handleGallerySwipeStart(event) {
     return;
   }
   state.gallerySwipe.active = true;
+  mobileGallery.querySelector(".mobile-gallery__header").style.transform = "";
   state.gallerySwipe.pointerId = touch.identifier;
   state.gallerySwipe.startY = touch.clientY;
+  state.gallerySwipe.startX = touch.clientX;
+  state.gallerySwipe.landscape = isGalleryLandscapeLayout();
+  state.gallerySwipe.axis = null;
+  state.gallerySwipe.allowLeft = state.gallerySwipe.landscape && mobileGallery.scrollLeft <= 18;
+  state.gallerySwipe.allowRight = state.gallerySwipe.landscape
+    && mobileGallery.scrollWidth - mobileGallery.clientWidth - mobileGallery.scrollLeft <= 18;
   state.gallerySwipe.startScrollTop = mobileGallery.scrollTop;
   state.gallerySwipe.distance = 0;
   state.gallerySwipe.prewarmStarted = false;
@@ -10133,22 +10137,33 @@ function handleGallerySwipeMove(event) {
   if (!touch) {
     return;
   }
-  const distance = Math.max(0, touch.clientY - state.gallerySwipe.startY);
+  const dx = touch.clientX - state.gallerySwipe.startX;
+  const dy = touch.clientY - state.gallerySwipe.startY;
+  if (state.gallerySwipe.landscape && !state.gallerySwipe.axis) {
+    if (Math.max(Math.abs(dx), Math.abs(dy)) < 8) return;
+    if (dy > 0 && dy > Math.abs(dx)) state.gallerySwipe.axis = "down";
+    else if (state.gallerySwipe.allowLeft && dx > Math.abs(dy)) state.gallerySwipe.axis = "right";
+    else if (state.gallerySwipe.allowRight && -dx > Math.abs(dy)) state.gallerySwipe.axis = "left";
+    else { state.gallerySwipe.active = false; return; }
+  }
+  const distance = Math.max(0, state.gallerySwipe.axis === "right" ? dx : state.gallerySwipe.axis === "left" ? -dx : dy);
   state.gallerySwipe.distance = distance;
-  if (state.gallerySwipe.startScrollTop <= 0 && distance > 8) {
+  if ((state.gallerySwipe.landscape || state.gallerySwipe.startScrollTop <= 0) && distance > 8) {
     event.preventDefault();
-    mobileGallery.style.transform = `translate3d(0, ${Math.min(window.innerHeight * 0.35, distance * 0.45)}px, 0)`;
+    const offset = Math.min(window.innerHeight * 0.35, distance * 0.45);
+    mobileGallery.style.transform = ['right','left'].includes(state.gallerySwipe.axis)
+      ? `translate3d(${state.gallerySwipe.axis === 'left' ? -offset : offset}px, 0, 0)` : `translate3d(0, ${offset}px, 0)`;
     if (distance >= GALLERY_CAMERA_PREWARM_DISTANCE) {
       prepareCameraReturnFromGallery("gallery-swipe-prewarm");
     }
   }
 }
 
-function handleGallerySwipeEnd() {
+function handleGallerySwipeEnd(event) {
   if (!state.gallerySwipe.active) {
     return;
   }
-  const shouldOpenCamera = state.gallerySwipe.distance > Math.min(120, window.innerHeight * 0.16);
+  const shouldOpenCamera = event?.type !== "touchcancel" && state.gallerySwipe.distance > Math.min(120, window.innerHeight * 0.16);
   const prewarmStarted = state.gallerySwipe.prewarmStarted;
   const prewarmStartedAt = state.gallerySwipe.prewarmStartedAt;
   const prewarmToken = state.gallerySwipe.prewarmToken;
@@ -10169,6 +10184,7 @@ function handleGallerySwipeEnd() {
     });
     return;
   }
+  mobileGallery.querySelector(".mobile-gallery__header").style.transform = "";
   if (prewarmStarted) {
     state.gallerySwipe.prewarmStarted = true;
     state.gallerySwipe.prewarmReason = prewarmReason;
@@ -10197,6 +10213,7 @@ async function selectFilter(filename, options = {}) {
   lookSelect.value = filename;
   cameraLookSelect.value = state.randomCameraEnabled ? RANDOM_CAMERA_FILENAME : filename;
   writeStoredSelectedCamera(filename);
+  document.dispatchEvent(new CustomEvent('kono:camera-selected',{detail:{filename}}));
   syncCameraListSelection();
   intensitySlider.value = defaults.intensity;
   applyFilterEffectDefaults(filename);
@@ -10209,8 +10226,8 @@ async function selectFilter(filename, options = {}) {
     return;
   }
 
-  if (options.skipPreviewWork) {
-    await ensureLutBytes(filename);
+  if (options.skipPreviewWork || state.nativeCameraActive) {
+    getCaptureLutBase64(filename, await ensureLutBytes(filename));
     debugEvent("filter:selected-capture-only", {
       camera: state.filterMap.get(filename)?.name ?? filename,
       random: state.randomCameraEnabled,
@@ -10288,6 +10305,7 @@ function updateEffectControlState() {
 }
 
 function syncEffectInputs() {
+  refreshSettingsCameraName();
   for (const effect of VISIBLE_EFFECTS) {
     const refs = state.effectInputs.get(effect.id);
     if (!refs) {
@@ -10303,17 +10321,7 @@ function syncEffectInputs() {
   }
 }
 
-function syncImportedEffectInputs() {
-  const refs = state.importedEffectInputs.get(SPEKTRA_GRAIN_EFFECT.id);
-  if (refs) {
-    refs.input.checked = state.importedEffects.spektraGrain.enabled;
-    refs.presetSelect.value = state.importedEffects.spektraGrain.preset;
-    refs.modeSelect.value = state.importedEffects.spektraGrain.mode ?? SPEKTRA_GRAIN_EFFECT.defaultMode;
-    refs.presetSelect.disabled = !state.importedEffects.spektraGrain.enabled;
-    refs.modeSelect.disabled = !state.importedEffects.spektraGrain.enabled;
-  }
 
-}
 
 function formatEffectValue(effect, value) {
   if (effect.kind === "toggle") {
@@ -10338,6 +10346,7 @@ function cloneOverlaySelections(selections) {
     lightLeak: selections?.lightLeak ?? 0,
     vignette: selections?.vignette ?? 0,
     stackTransform: selections?.stackTransform ?? 0,
+    rainbowFallback: selections?.rainbowFallback ?? 0,
   };
 }
 
@@ -10421,6 +10430,8 @@ function buildDebugReport() {
       halfSizeSave: state.halfSizeSave,
       minimalMode: state.minimalMode,
       focalLabelEnabled: state.focalLabelEnabled,
+      zoomHapticsEnabled: state.zoomHapticsEnabled,
+      singleUseLabEnabled: state.singleUseLabEnabled,
       captureInProgress: state.cameraCaptureInProgress,
       gifCaptureInProgress: state.gifCaptureInProgress,
       videoCaptureInProgress: state.videoCaptureInProgress,
@@ -10480,6 +10491,7 @@ function buildDebugReport() {
       storedEvents: state.debug.events.length,
     },
     saveQueue: {
+      nativeDeveloping: state.nativePhotoDevelopments.size,
       queued: state.cameraSaveQueue.length,
       pendingCaptures: state.cameraPendingCaptureCount,
       processing: state.cameraSaveProcessing,
@@ -10527,7 +10539,6 @@ function buildDebugReport() {
     },
     effects: {
       manual: state.effects,
-      imported: state.importedEffects,
       overlaySelections: state.overlaySelections,
     },
     recentEvents: state.debug.events.slice(-80),
@@ -10583,8 +10594,9 @@ function buildCameraSettingsReport() {
       gifBoomerang: state.gifBoomerang,
       focusDistance: state.focusDistance,
       focalLabelEnabled: state.focalLabelEnabled,
+      zoomHapticsEnabled: state.zoomHapticsEnabled,
+      singleUseLabEnabled: state.singleUseLabEnabled,
       manualEffects: cloneEffectsState(state.effects),
-      importedEffects: cloneImportedEffectsState(state.importedEffects),
     },
   }, null, 2);
 }
@@ -10632,8 +10644,14 @@ function disableControls(message) {
   if (galleryDisplayLimitSelect) {
     galleryDisplayLimitSelect.disabled = true;
   }
+  if (singleUseLabToggle) {
+    singleUseLabToggle.disabled = true;
+  }
+  if (galleryImportButton) {
+    galleryImportButton.disabled = true;
+  }
   halfSizeSaveToggle.disabled = true;
-  minimalModeToggle.disabled = true;
+  if(minimalModeToggle)minimalModeToggle.disabled = true;
   levelGuideToggle.disabled = true;
   if (shutterLongPressActionSelect) {
     shutterLongPressActionSelect.disabled = true;
@@ -10658,9 +10676,7 @@ function disableControls(message) {
   for (const refs of state.effectInputs.values()) {
     refs.input.disabled = true;
   }
-  for (const refs of state.importedEffectInputs.values()) {
-    refs.input.disabled = true;
-  }
+
   setStatus(message);
 }
 
@@ -10699,11 +10715,38 @@ async function loadOverlayImage(path) {
 function createRandomOverlaySelections() {
   return {
     grain: Math.floor(Math.random() * 997),
-    dust: Math.floor(Math.random() * NOMO_OVERLAY_PATHS.dust.length),
-    lightLeak: Math.floor(Math.random() * NOMO_OVERLAY_PATHS.lightLeak.length),
+    dust: Math.floor(Math.random() * 997),
+    lightLeak: Math.floor(Math.random() * 997),
     vignette: Math.floor(Math.random() * 997),
     stackTransform: Math.floor(Math.random() * 9973),
+    rainbowFallback: nextRainbowFallbackColor(),
   };
+}
+
+function nextRainbowFallbackColor() {
+  const key = "kono-rainbow-color-pool";
+  let pool;
+  try { pool = JSON.parse(localStorage.getItem(key) ?? "null"); } catch {}
+  if (!Array.isArray(pool) || !pool.length || new Set(pool).size !== pool.length || pool.some((value) => !Number.isInteger(value) || value < 0 || value > 6)) {
+    const weekday = new Date().getDay();
+    const remaining = [0, 1, 2, 3, 4, 5, 6].filter((value) => value !== weekday);
+    for (let index = remaining.length - 1; index > 0; index--) {
+      const next = Math.floor(Math.random() * (index + 1));
+      [remaining[index], remaining[next]] = [remaining[next], remaining[index]];
+    }
+    pool = [weekday, ...remaining];
+  }
+  const selected = pool.shift();
+  if (!pool.length) {
+    pool = [0, 1, 2, 3, 4, 5, 6];
+    for (let index = pool.length - 1; index > 0; index--) {
+      const next = Math.floor(Math.random() * (index + 1));
+      [pool[index], pool[next]] = [pool[next], pool[index]];
+    }
+    if (pool[0] === selected) [pool[0], pool[1]] = [pool[1], pool[0]];
+  }
+  try { localStorage.setItem(key, JSON.stringify(pool)); } catch {}
+  return selected;
 }
 
 function rerollOverlaySelections() {
@@ -10818,6 +10861,9 @@ function applyHueBands(color, recipe) {
 
 function applyRecipe(color, recipeName) {
   const recipes = {
+    kodakFunsaverV1: FUNSAVER_RECIPE,
+    kodakFunsaverFlashV1: FUNSAVER_FLASH_RECIPE,
+    lithprint: { bw: true, contrast: 1, gamma: 1, gain: 1 },
     funsaver800: { warmBias: [1.08, 1.03, 0.9], saturation: 1.12, contrast: 1.1, orangeSatScale: 1.2, yellowSatScale: 1.12, blueSatScale: 0.86, blueHueShift: -5, shadowColor: [0.11, 0.1, 0.15], shadowStrength: 0.06, highlightColor: [1.0, 0.94, 0.82], highlightStrength: 0.08, lift: 0.01, gamma: 0.96, gain: 1.03 },
     gold200: { warmBias: [1.07, 1.03, 0.93], saturation: 1.06, contrast: 1.04, orangeSatScale: 1.16, yellowSatScale: 1.14, greenHueShift: -4, greenSatScale: 0.96, blueSatScale: 0.9, highlightColor: [1.0, 0.95, 0.83], highlightStrength: 0.06, lift: 0.008, gamma: 0.98, gain: 1.02 },
     ultramax400: { warmBias: [1.06, 1.01, 0.94], saturation: 1.13, contrast: 1.12, redSatScale: 1.08, orangeSatScale: 1.12, yellowSatScale: 1.06, blueHueShift: 8, blueSatScale: 1.08, shadowColor: [0.12, 0.1, 0.16], shadowStrength: 0.08, lift: 0.0, gamma: 0.95, gain: 1.04 },
@@ -10826,7 +10872,8 @@ function applyRecipe(color, recipeName) {
     portra160: { warmBias: [1.02, 1.01, 0.98], saturation: 0.88, contrast: 0.96, orangeHueShift: -2, orangeSatScale: 0.92, yellowSatScale: 0.9, greenSatScale: 0.94, blueSatScale: 0.9, highlightColor: [1.0, 0.96, 0.92], highlightStrength: 0.08, lift: 0.02, gamma: 1.02, gain: 1.0 },
     portra400: { warmBias: [1.03, 1.01, 0.98], saturation: 0.84, contrast: 0.95, orangeHueShift: -3, orangeSatScale: 0.9, yellowSatScale: 0.88, greenSatScale: 0.92, blueSatScale: 0.88, shadowColor: [0.2, 0.19, 0.21], shadowStrength: 0.03, highlightColor: [1.0, 0.95, 0.92], highlightStrength: 0.1, lift: 0.03, gamma: 1.03, gain: 1.0 },
     portra800: { warmBias: [1.05, 1.02, 0.96], saturation: 0.92, contrast: 1.0, orangeSatScale: 0.98, yellowSatScale: 0.94, blueSatScale: 0.9, shadowColor: [0.18, 0.16, 0.2], shadowStrength: 0.05, highlightColor: [1.0, 0.94, 0.9], highlightStrength: 0.08, lift: 0.026, gamma: 1.01, gain: 1.01 },
-    ektar100: { warmBias: [1.01, 1.0, 0.99], saturation: 1.22, contrast: 1.14, redSatScale: 1.1, yellowSatScale: 1.14, greenSatScale: 1.12, blueSatScale: 1.18, blueHueShift: -4, highlightColor: [0.99, 0.97, 0.92], highlightStrength: 0.03, lift: 0.0, gamma: 0.94, gain: 1.05 },
+    // Creative daylight scan interpretation of Kodak E-4046, not measured sensitometry.
+    ektar100: { warmBias: [1, 1, 1], saturation: 1.16, contrast: 1.08, redSatScale: 1.05, orangeSatScale: 0.94, yellowSatScale: 1.04, greenSatScale: 1.06, blueSatScale: 1.08, lift: 0, gamma: 1, gain: 1 },
     trix400: { bw: true, contrast: 1.22, lift: 0.0, gamma: 0.94, gain: 1.04, highlightColor: [0.98, 0.98, 0.98], highlightStrength: 0.04 },
   };
 
@@ -10915,7 +10962,7 @@ function endHardwareShutterLongPress(source = state.hardwareShutterPressSource |
   state.hardwareShutterLongPressTriggered = false;
   state.hardwareShutterPressSource = "";
   if (wasLongPress) {
-    if (state.shutterLongPressAction === "video" || state.videoCaptureInProgress) {
+    if (!state.videoMode && (state.shutterLongPressAction === "video" || state.videoCaptureInProgress)) {
       stopNativeVideoRecording("hardware-release").catch((error) => console.error(error));
     }
     return true;
@@ -10932,7 +10979,7 @@ function cancelHardwareShutterLongPress(source = state.hardwareShutterPressSourc
   state.hardwareShutterPressActive = false;
   state.hardwareShutterLongPressTriggered = false;
   state.hardwareShutterPressSource = "";
-  if (wasLongPress && (state.shutterLongPressAction === "video" || state.videoCaptureInProgress)) {
+  if (!state.videoMode && wasLongPress && (state.shutterLongPressAction === "video" || state.videoCaptureInProgress)) {
     stopNativeVideoRecording("hardware-cancel").catch((error) => console.error(error));
   }
   debugEvent("hardware-shutter:gesture-cancelled", { source });
@@ -10981,7 +11028,7 @@ function endShutterLongPress(event) {
   event?.preventDefault?.();
   state.shutterPointerHandled = true;
   if (wasLongPress) {
-    if (state.shutterLongPressAction === "video" || state.videoCaptureInProgress) {
+    if (!state.videoMode && (state.shutterLongPressAction === "video" || state.videoCaptureInProgress)) {
       stopNativeVideoRecording("release").catch((error) => console.error(error));
     }
     return;
@@ -10997,7 +11044,7 @@ function cancelShutterLongPress(event) {
   }
   releaseShutterPointerCapture(event);
   clearShutterLongPressTimer();
-  if (state.shutterLongPressTriggered && (state.shutterLongPressAction === "video" || state.videoCaptureInProgress)) {
+  if (!state.videoMode && state.shutterLongPressTriggered && (state.shutterLongPressAction === "video" || state.videoCaptureInProgress)) {
     stopNativeVideoRecording("cancel").catch((error) => console.error(error));
   }
   state.shutterPointerHandled = true;
@@ -11014,15 +11061,88 @@ function handleCameraCaptureClick(event) {
 }
 
 capturePhotoButton.addEventListener("click", handleCameraCaptureClick);
-cameraCaptureButton.addEventListener("click", handleCameraCaptureClick);
+let shellTap = null;
+cameraCaptureButton.addEventListener('pointerdown', (event) => {
+  if (!document.body.classList.contains('minimal-camera-shell')) return;
+  shellTap = {x:event.clientX,y:event.clientY,at:performance.now(),valid:true};
+});
+cameraCaptureButton.addEventListener('pointermove', (event) => {
+  if (shellTap && Math.hypot(event.clientX-shellTap.x,event.clientY-shellTap.y)>8) shellTap.valid=false;
+});
+cameraCaptureButton.addEventListener('pointercancel', () => { shellTap=null; });
+cameraCaptureButton.addEventListener("click", (event) => {
+  if (document.body.classList.contains('minimal-camera-shell')) {
+    shellTap=null;
+    event.preventDefault();
+    return;
+  }
+  handleCameraCaptureClick(event);
+});
 for (const button of [capturePhotoButton, cameraCaptureButton]) {
-  button?.addEventListener("pointerdown", beginShutterLongPress);
-  button?.addEventListener("pointerup", endShutterLongPress);
+  button?.addEventListener("pointerdown", (event) => {
+    if (button === cameraCaptureButton && document.body.classList.contains('minimal-camera-shell')) return;
+    beginShutterLongPress(event);
+  });
+  button?.addEventListener("pointerup", (event) => {
+    if (button === cameraCaptureButton && document.body.classList.contains('minimal-camera-shell')) return;
+    endShutterLongPress(event);
+  });
   button?.addEventListener("pointercancel", cancelShutterLongPress);
   button?.addEventListener("pointerleave", cancelShutterLongPress);
   button?.addEventListener("contextmenu", (event) => event.preventDefault());
 }
-cameraPreviewGalleryButton.addEventListener("click", () => openGalleryFromCamera({ reason: "camera-gallery-button" }));
+let viewfinderHold = null;
+let viewfinderClickSuppressed = false;
+function cancelViewfinderHold() {
+  if (viewfinderHold) clearTimeout(viewfinderHold.timer);
+  viewfinderHold = null;
+}
+cameraPreviewGalleryButton.addEventListener("pointerdown", (event) => {
+  if (!event.isPrimary || event.button !== 0) return;
+  cancelViewfinderHold();
+  viewfinderClickSuppressed = false;
+  // Keep hold events on the button; swipe events still bubble to the parent.
+  cameraPreviewGalleryButton.setPointerCapture?.(event.pointerId);
+  viewfinderHold = { id: event.pointerId, x: event.clientX, y: event.clientY };
+  viewfinderHold.timer = setTimeout(() => {
+    if (!state.cameraActive || state.cameraGalleryDeferred || document.hidden) return;
+    viewfinderClickSuppressed = true;
+    if(state.videoMode)handleVideoGesture(true).catch(console.error);
+    else setViewfinderExpanded(!state.viewfinderExpanded);
+    triggerHaptic("medium", 35);
+    cancelViewfinderHold();
+  }, 450);
+});
+cameraPreviewGalleryButton.addEventListener("pointermove", (event) => {
+  if (!viewfinderHold || event.pointerId !== viewfinderHold.id) return;
+  if (Math.hypot(event.clientX - viewfinderHold.x, event.clientY - viewfinderHold.y) > 12) {
+    viewfinderClickSuppressed = true;
+    cancelViewfinderHold();
+  }
+});
+cameraPreviewGalleryButton.addEventListener("pointerup", (event) => {
+  const hold = viewfinderHold;
+  const tap = hold && event.pointerId === hold.id && !viewfinderClickSuppressed
+    && Math.hypot(event.clientX - hold.x, event.clientY - hold.y) <= 12;
+  cancelViewfinderHold();
+  if (tap && state.viewfinderExpanded && state.cameraActive
+    && !state.cameraGalleryDeferred && !document.hidden) {
+    requestCameraCapture({ source: "viewfinder" });
+  }
+});
+for (const type of ["pointercancel", "pointerleave"]) {
+  cameraPreviewGalleryButton.addEventListener(type, (event) => {
+    if (type === "pointerleave" && !viewfinderHold) return;
+    viewfinderClickSuppressed = true;
+    cancelViewfinderHold();
+  });
+}
+cameraPreviewGalleryButton.addEventListener("contextmenu", (event) => event.preventDefault());
+cameraPreviewGalleryButton.addEventListener("click", (event) => {
+  // Pointer taps are handled on release; retain keyboard/accessibility activation.
+  if (event.detail !== 0) return;
+  if (state.viewfinderExpanded) requestCameraCapture({ source: "viewfinder" });
+});
 cameraFlashToggleButton.addEventListener("click", () => {
   toggleCameraFlash().catch((error) => {
     console.error(error);
@@ -11043,6 +11163,14 @@ cameraSettingsButton.addEventListener("click", () => {
   setupNativeCloudSyncSettings().catch((error) => console.error(error));
 });
 galleryCameraButton.addEventListener("click", () => openCameraFromGallery({ reason: "gallery-camera-button" }));
+galleryPreviewStylesButton.addEventListener('click',async()=>{
+  const item=state.selectedGalleryItem;
+  if(!item || item.processing || isGalleryVideoItem(item) || isGalleryGifItem(item))return;
+  galleryPreviewStylesButton.disabled=true;
+  try {await stylePreviewBrowser.open(item);}
+  catch(error){console.error('Style previews unavailable',error);galleryPreviewStylesButton.title='Unable to open style previews for this image.';}
+  finally {galleryPreviewStylesButton.disabled=false;}
+});
 gallerySettingsButton.addEventListener("click", () => {
   setNativeCloudSyncMode("camera");
   state.mobileSettingsReturnPage = "gallery";
@@ -11076,6 +11204,19 @@ galleryDisplayLimitSelect?.addEventListener("change", () => {
     ? "Gallery limit set to Infinite. This is experimental."
     : "Gallery image limit updated.");
 });
+galleryImportButton?.addEventListener("click", () => galleryImportInput?.click());
+document.querySelector('#sdCardPhotosButton')?.addEventListener('click',()=>openSdCardPhotos().catch(error=>{
+  galleryImportStatus.hidden=false;galleryImportStatus.textContent=error.message;
+}));
+galleryImportInput?.addEventListener("change", () => {
+  importGalleryPhotos(galleryImportInput.files).catch((error) => {
+    console.error(error);
+    galleryImportButton.disabled = false;
+    galleryImportInput.value = "";
+    galleryImportStatus.hidden = false;
+    galleryImportStatus.textContent = `Import failed: ${error?.message ?? String(error)}`;
+  });
+});
 cloudSyncSaveButton?.addEventListener("click", () => {
   saveNativeCloudSyncSettings().catch((error) => console.error(error));
 });
@@ -11106,6 +11247,28 @@ halfSizeSaveToggle?.addEventListener("change", () => {
   syncHalfSizeSaveSetting();
   setStatus(state.halfSizeSave ? "Half-size camera saves enabled." : "Full-size camera saves enabled.");
 });
+highestQualityToggle?.addEventListener("change", () => {
+  state.highestQuality = highestQualityToggle.checked;
+  writeStoredHighestQuality(state.highestQuality);
+  syncHalfSizeSaveSetting();
+});
+if(highQualityZoomToggle)highQualityZoomToggle.checked=state.highQualityZoom;
+highQualityZoomToggle?.addEventListener('change',()=>{
+  state.highQualityZoom=highQualityZoomToggle.checked;
+  writeStoredHighQualityZoom(state.highQualityZoom);
+});
+if (focusSoftnessToggle) focusSoftnessToggle.checked = state.focusSoftnessEnabled;
+const videoGrainToggle=document.querySelector('#videoGrainToggle');
+if(videoGrainToggle)videoGrainToggle.checked=state.videoGrainEnabled;
+videoGrainToggle?.addEventListener('change',()=>{
+  state.videoGrainEnabled=videoGrainToggle.checked;writeStoredVideoGrain(state.videoGrainEnabled);
+});
+focusSoftnessToggle?.addEventListener("change", () => {
+  state.focusSoftnessEnabled = focusSoftnessToggle.checked;
+  writeStoredFocusSoftness(state.focusSoftnessEnabled);
+  cameraSamples?.invalidate();
+  stylePreviewBrowser?.refreshRecipes();
+});
 minimalModeToggle?.addEventListener("change", () => {
   state.minimalMode = minimalModeToggle.checked;
   writeStoredMinimalMode(state.minimalMode);
@@ -11118,6 +11281,37 @@ focalLabelToggle?.addEventListener("change", () => {
   writeStoredFocalLabel(state.focalLabelEnabled);
   syncFocalLabelSetting();
   setStatus(state.focalLabelEnabled ? "Focal length label enabled." : "Focal length label disabled.");
+});
+monochromePreviewToggle?.addEventListener("change", () => {
+  state.monochromePreviewEnabled = monochromePreviewToggle.checked;
+  try { window.localStorage.setItem("kono-monochrome-preview", state.monochromePreviewEnabled ? "1" : "0"); }
+  catch { /* Keep the setting in memory if storage is unavailable. */ }
+  syncMonochromePreviewSetting();
+});
+exposurePrioritySelect?.addEventListener("change", () => {
+  state.exposurePriority=exposurePrioritySelect.value;
+  writeStoredExposurePriority(state.exposurePriority);
+  syncMonochromePreviewSetting();
+  quickCameraSettings?.refresh();
+});
+galleryRotationToggle?.addEventListener("change", () => {
+  state.galleryRotationEnabled = galleryRotationToggle.checked;
+  try { window.localStorage.setItem("kono-gallery-rotation", state.galleryRotationEnabled ? "1" : "0"); }
+  catch { /* Keep the setting in memory if storage is unavailable. */ }
+  syncGalleryOrientation();
+});
+
+if (zoomHapticsToggle) zoomHapticsToggle.checked = state.zoomHapticsEnabled;
+zoomHapticsToggle?.addEventListener("change", () => {
+  state.zoomHapticsEnabled = zoomHapticsToggle.checked;
+  state.zoomHapticsGeneration++;
+  try { window.localStorage.setItem("kono-zoom-haptics", state.zoomHapticsEnabled ? "1" : "0"); }
+  catch { /* The setting still works for this session if storage is unavailable. */ }
+});
+if (singleUseLabToggle) singleUseLabToggle.checked = state.singleUseLabEnabled;
+singleUseLabToggle?.addEventListener("change", () => {
+  state.singleUseLabEnabled = singleUseLabToggle.checked;
+  writeStoredSingleUseLab(state.singleUseLabEnabled);
 });
 refreshDebugButton?.addEventListener("click", () => {
   refreshDebugReport().catch((error) => console.error(error));
@@ -11138,6 +11332,16 @@ levelGuideToggle.addEventListener("change", () => {
   state.levelGuideEnabled = levelGuideToggle.checked;
   writeStoredLevelGuide(state.levelGuideEnabled);
   syncLevelGuideSetting();
+  syncNativeLevelGuide();
+});
+syncVisualLevelSettings();
+for (const [toggle, property, key] of [
+  [visualLevelToggle, 'visualLevelEnabled', 'kono-visual-level'],
+  [visualLevelClickToggle, 'visualLevelClickEnabled', 'kono-visual-level-click'],
+]) toggle.addEventListener('change', () => {
+  state[property] = toggle.checked;
+  try { localStorage.setItem(key, toggle.checked ? '1' : '0'); } catch {}
+  syncVisualLevelSettings();
   syncNativeLevelGuide();
 });
 shutterLongPressActionSelect?.addEventListener("change", () => {
@@ -11288,22 +11492,29 @@ resetButton.addEventListener("click", resetControls);
 toggleEditsButton.addEventListener("click", toggleEditsVisibility);
 downloadButton.addEventListener("click", downloadImage);
 window.addEventListener("resize", () => {
+  settleGalleryOrientation();
   updateCanvasDisplaySize();
   resyncNativeCameraPreview("resize");
+  window.requestAnimationFrame(refreshGalleryCardLayout);
 });
 window.addEventListener("pageshow", () => {
   resyncNativeCameraPreview("pageshow");
   restoreCameraModeFromLifecycle("pageshow");
 });
 document.addEventListener("visibilitychange", () => {
+  cancelViewfinderHold();
+  syncScreenBrightness();
   if (document.visibilityState === "visible") {
+    state.zoomAnnouncementPending = true;
+    announceZoomLevel();
     resyncNativeCameraPreview("visibility-visible");
     restoreCameraModeFromLifecycle("visibility-visible");
     return;
   }
+  state.zoomHapticsGeneration++;
   cancelHardwareShutterLongPress("visibility-hidden");
   prepareCameraModeForLifecycle("visibility-hidden");
-  setNativeCloudSyncMode("camera").catch(() => {});
+  setNativeCloudSyncMode("background").catch(() => {});
   if (state.videoCaptureInProgress) {
     stopNativeVideoRecording("visibility-hidden").finally(() => {
       stopCamera({ force: true, keepCameraMode: true, skipGalleryLoad: true });
@@ -11313,6 +11524,7 @@ document.addEventListener("visibilitychange", () => {
   stopCamera({ force: true, keepCameraMode: true, skipGalleryLoad: true });
 });
 window.addEventListener("pagehide", () => {
+  state.zoomHapticsGeneration++;
   debugEvent("session:pagehide", {
     cameraActive: state.cameraActive,
     saveProcessing: state.cameraSaveProcessing,
@@ -11320,7 +11532,7 @@ window.addEventListener("pagehide", () => {
   });
   cancelHardwareShutterLongPress("pagehide");
   prepareCameraModeForLifecycle("pagehide");
-  setNativeCloudSyncMode("camera").catch(() => {});
+  setNativeCloudSyncMode("background").catch(() => {});
   if (state.videoCaptureInProgress) {
     stopNativeVideoRecording("pagehide").finally(() => {
       stopCamera({ force: true, keepCameraMode: true, skipGalleryLoad: true });
@@ -11367,3 +11579,129 @@ canvas.addEventListener("pointermove", moveCanvasPan);
 canvas.addEventListener("pointerup", stopCanvasPan);
 canvas.addEventListener("pointercancel", stopCanvasPan);
 canvas.addEventListener("dblclick", resetCanvasView);
+
+// Incoming preferences are applied only when no capture or save is in flight.
+window.konoSettingsSyncCanApply = () => !state.cameraSaveProcessing &&
+  !state.cameraCaptureInProgress &&
+  state.cameraSaveQueue.length === 0 && !state.videoCaptureInProgress &&
+  !state.gifCaptureInProgress && !state.cameraStopping;
+
+window.konoSettingsSyncApply = async (keys) => {
+  const changed = new Set(keys);
+  if(keys.some(key=>/^kono-camera-(rating|sample|effects):/.test(key))) {
+    for(const key of keys) if(key.startsWith('kono-camera-sample:')) {
+      const id=key.slice('kono-camera-sample:'.length);
+      if(!localStorage.getItem(`kono-camera-sample-pending:${id}`))localStorage.removeItem(`kono-camera-sample-local:${id}`);
+    }
+    cameraBrowser?.refresh();cameraSamples?.invalidate();stylePreviewBrowser?.refreshRecipes();
+  }
+  if (changed.has('kono-favorite-frames')) overlayBrowser?.refresh();
+  const preferences = {
+    favoriteCameraFilenames: readStoredFavoriteCameras,
+    galleryTwoColumn: readStoredGalleryTwoColumn,
+    galleryDisplayLimit: readStoredGalleryDisplayLimit,
+    theme: readStoredTheme, accentColor: readStoredAccentColor,
+    halfSizeSave: readStoredHalfSizeSave, highestQuality: readStoredHighestQuality, minimalMode: readStoredMinimalMode,
+    highQualityZoom:readStoredHighQualityZoom,
+    focusSoftnessEnabled: readStoredFocusSoftness,
+    videoGrainEnabled:readStoredVideoGrain,
+    levelGuideEnabled: readStoredLevelGuide, focalLabelEnabled: readStoredFocalLabel,
+    visualLevelEnabled: readStoredVisualLevel, visualLevelClickEnabled: readStoredVisualLevelClick,
+    monochromePreviewEnabled: readStoredMonochromePreview,
+    highlightPriorityEnabled: readStoredHighlightPriority,
+    exposurePriority:readStoredExposurePriority,zoom70Enabled:readStoredZoom70,
+    defocusEachShot:readStoredDefocusEachShot,darkGrainEnabled:readStoredDarkGrain,
+    galleryRotationEnabled: readStoredGalleryRotation,
+    zoomHapticsEnabled: readStoredZoomHaptics, singleUseLabEnabled: readStoredSingleUseLab,
+    shutterLongPressAction: readStoredShutterLongPressAction,
+    gifDuration: readStoredGifDuration, gifBoomerang: readStoredGifBoomerang,
+    focusDistance: readStoredFocusDistance, levelZone: readStoredLevelZone,
+  };
+  for (const [name, read] of Object.entries(preferences)) state[name] = read();
+  syncThemeSetting();
+  syncAccentColorSetting();
+  syncHalfSizeSaveSetting();
+  syncMinimalModeSetting();
+  syncLevelGuideSetting();
+  syncVisualLevelSettings();
+  syncFocalLabelSetting();
+  syncShutterLongPressSettings();
+  if (zoomHapticsToggle) zoomHapticsToggle.checked = state.zoomHapticsEnabled;
+  if (singleUseLabToggle) singleUseLabToggle.checked = state.singleUseLabEnabled;
+  if (focusSoftnessToggle) focusSoftnessToggle.checked = state.focusSoftnessEnabled;
+  if(videoGrainToggle)videoGrainToggle.checked=state.videoGrainEnabled;
+  if(highQualityZoomToggle)highQualityZoomToggle.checked=state.highQualityZoom;
+  if (changed.has('kono-focus-softness')) {
+    cameraSamples?.invalidate();
+    stylePreviewBrowser?.refreshRecipes();
+  }
+  if (['kono-monochrome-preview','kono-highlight-priority','kono-exposure-priority'].some(key=>changed.has(key))) syncMonochromePreviewSetting();
+  if(changed.has('kono-zoom-70'))clampCameraZoomRange();
+  quickCameraSettings?.refresh();
+  if(changed.has('kono-dark-grain')) {cameraSamples?.invalidate();stylePreviewBrowser?.refreshRecipes();}
+  if (['analoguecam-level-guide','kono-visual-level','kono-visual-level-click'].some(key=>changed.has(key))) syncNativeLevelGuide();
+  if (changed.has('analoguecam-favorite-cameras')) {
+    syncCameraListSelection();
+  }
+  if (changed.has('analoguecam-gallery-two-column') || changed.has('kono-gallery-rotation')) {
+    syncGalleryLayoutSetting();
+    syncGalleryOrientation();
+    renderGalleryWhenTransitionSafe('settings-sync-layout');
+  }
+  if (changed.has('analoguecam-gallery-display-limit')) {
+    syncGalleryDisplayLimitSetting();
+    await loadGalleryToDisplayLimit();
+    renderGalleryWhenTransitionSafe('settings-sync-limit');
+  }
+  if (changed.has('kono-photo-overlay')) {
+    selectedOverlayId = localStorage.getItem('kono-photo-overlay') ?? 'stock';
+    state.cameraOverlayCache.clear();
+  }
+  const filename = readStoredSelectedCamera();
+  if (changed.has('analoguecam-selected-camera') && state.filterMap.has(filename)) {
+    await selectFilter(filename, {skipStatus: true});
+  } else if (changed.has('kono-camera-effect-overrides') || changed.has(`kono-camera-effects:${lookSelect.value}`)) {
+    applyFilterEffectDefaults(lookSelect.value);
+    updateEffectControlState();
+    syncEffectInputs();
+    renderImageAfterSettingsChange();
+  }
+  updateMobileCameraState();
+  debugEvent('settings-sync:applied', {keys});
+  document.dispatchEvent(new Event('settings:refresh'));
+};
+
+function refreshSettingsCameraName() {
+  const heading = document.querySelector('#effectsRoot')?.closest('section')?.querySelector('h2');
+  if (heading) heading.textContent = `Adjust ${state.filterMap.get(lookSelect.value)?.name ?? 'selected camera'}`;
+}
+
+organizeSettings({ refreshCamera: refreshSettingsCameraName, restoreCamera: () => {
+  const overrides = readCameraEffectOverrides();
+  delete overrides[lookSelect.value];
+  localStorage.setItem('kono-camera-effect-overrides', JSON.stringify(overrides));
+  localStorage.setItem(`kono-camera-effects:${lookSelect.value}`, '{}');
+  applyFilterEffectDefaults(lookSelect.value);
+  updateEffectControlState();
+  syncEffectInputs();
+  renderImageAfterSettingsChange();
+} });
+setupNearbySync({bridge:getNativeBridge,busy:()=>state.cameraCaptureInProgress || state.cameraGalleryTransitioning || state.cameraStarting || state.cameraStopping || Boolean(state.selectedGalleryItem),
+  refreshGallery:()=>loadGalleryOnDemand({force:true,reason:'nearby-sync'})});
+for (const toggle of [cloudSyncEnabledToggle, cloudSyncCameraToggle]) {
+  toggle?.addEventListener('change', async () => {
+    const bridge = getNativeBridge();
+    if (getNativePlatform() !== 'android' || !bridge?.configureCloudSync) return;
+    const enabled = cloudSyncEnabledToggle.checked;
+    const allowCameraSync = cloudSyncCameraToggle.checked;
+    cloudSyncEnabledToggle.disabled = cloudSyncCameraToggle.disabled = true;
+    try {
+      updateCloudSyncStatus(await bridge.configureCloudSync({ enabled, allowCameraSync }));
+    } catch (error) {
+      await setupNativeCloudSyncSettings();
+      cloudSyncStatus.textContent = `Could not save sync preference: ${error?.message ?? error}`;
+    } finally {
+      cloudSyncEnabledToggle.disabled = cloudSyncCameraToggle.disabled = false;
+    }
+  });
+}

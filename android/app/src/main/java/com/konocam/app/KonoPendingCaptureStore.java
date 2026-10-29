@@ -27,6 +27,7 @@ final class KonoPendingCaptureStore {
         final File rawFile;
         final File metadataFile;
         final JSObject metadata;
+        volatile long exposureAt;
 
         PendingCapture(String id, File rawFile, File metadataFile, JSObject metadata) {
             this.id = id;
@@ -37,7 +38,8 @@ final class KonoPendingCaptureStore {
 
         JSObject payload() throws Exception {
             JSONObject payload = metadata.optJSONObject("payload");
-            return payload == null ? new JSObject() : JSObject.fromJSONObject(payload);
+            JSObject result = payload == null ? new JSObject() : JSObject.fromJSONObject(payload);
+            return result.put("capturedAt", metadata.optLong("capturedAt", metadata.optLong("createdAt")));
         }
     }
 
@@ -72,11 +74,13 @@ final class KonoPendingCaptureStore {
         if (capture == null || !capture.rawFile.isFile() || capture.rawFile.length() <= 0) {
             throw new IOException("Captured photo is empty");
         }
+        long capturedAt = capture.exposureAt > 0 ? capture.exposureAt
+            : KonoGalleryStore.photoDate(capture.rawFile, capture.metadata.optLong("createdAt"));
         try (FileOutputStream output = new FileOutputStream(capture.rawFile, true)) {
             output.getFD().sync();
         }
         capture.metadata.put("state", "captured");
-        capture.metadata.put("capturedAt", System.currentTimeMillis());
+        capture.metadata.put("capturedAt", capturedAt);
         capture.metadata.put("rawBytes", capture.rawFile.length());
         writeMetadata(capture.metadataFile, capture.metadata);
     }
@@ -128,6 +132,10 @@ final class KonoPendingCaptureStore {
         if (capture == null) return;
         capture.metadataFile.delete();
         capture.rawFile.delete();
+    }
+
+    synchronized void queueRecovery(PendingCapture capture) {
+        recoveryFiles.add(capture.metadataFile.getName());
     }
 
     synchronized void discard(PendingCapture capture) {

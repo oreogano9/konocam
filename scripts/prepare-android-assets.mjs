@@ -9,21 +9,7 @@ const publicRoot = path.join(repoRoot, "android", "app", "src", "main", "assets"
 const cameraOverlayRoot = path.join(publicRoot, "assets", "camera-overlays");
 const cameraCatalogPath = path.join(publicRoot, "nomo-cameras", "cameras.json");
 const cameraAssetsRoot = path.join(publicRoot, "nomo-cameras");
-const appScriptPath = path.join(publicRoot, "app.js");
-const indexPath = path.join(publicRoot, "index.html");
-const spektrafilmRoot = path.join(publicRoot, "spektrafilm");
-const spektraModulePath = path.join(publicRoot, "spektraGrain.js");
-const disabledSpektraModulePath = path.join(repoRoot, "scripts", "android-spektra-disabled.js");
 
-const usedCameraShells = new Set([
-  "fujifilm-quicksnap-rotated-overlay.png",
-  "kodak-m35-rotated-overlay.png",
-  "konak-bnw-rotated-overlay.png",
-  "minimal-mode-rotated-overlay.png",
-  "randocam-rotated-overlay.png",
-  "seethrough-green-rotated-overlay.png",
-  "seethrough-pink-rotated-overlay.png",
-]);
 
 if (!fs.existsSync(cameraCatalogPath)) {
   throw new Error("Android web assets are missing. Run Capacitor copy before preparing them.");
@@ -33,25 +19,20 @@ let removedBytes = 0;
 let removedFiles = 0;
 let optimizedPngs = 0;
 
-if (fs.existsSync(spektrafilmRoot)) {
-  for (const file of walkFiles(spektrafilmRoot)) {
+// Keep desktop-only experimental resources out of the Android package.
+const excludedResources = path.join(publicRoot, "spektrafilm");
+if (fs.existsSync(excludedResources)) {
+  for (const file of walkFiles(excludedResources)) {
     removedBytes += fs.statSync(file).size;
     removedFiles += 1;
   }
-  fs.rmSync(spektrafilmRoot, { recursive: true });
+  fs.rmSync(excludedResources, {recursive: true});
 }
 
-if (!fs.existsSync(disabledSpektraModulePath)) {
-  throw new Error("Android Spektra-disabled module is missing.");
-}
-fs.copyFileSync(disabledSpektraModulePath, spektraModulePath);
-
-for (const name of fs.readdirSync(cameraOverlayRoot)) {
-  const file = path.join(cameraOverlayRoot, name);
-  if (!fs.statSync(file).isFile() || usedCameraShells.has(name)) continue;
-  removedBytes += fs.statSync(file).size;
-  removedFiles += 1;
-  fs.rmSync(file);
+for (const root of [cameraOverlayRoot, path.join(publicRoot, "assets", "adaptive-shell")]) {
+  if (!fs.existsSync(root)) continue;
+  for (const file of walkFiles(root)) { removedBytes += fs.statSync(file).size; removedFiles += 1; }
+  fs.rmSync(root, {recursive: true});
 }
 
 const cameras = JSON.parse(fs.readFileSync(cameraCatalogPath, "utf8"));
@@ -88,7 +69,9 @@ const replacements = new Map();
 for (const group of hashGroups.values()) {
   if (group.paths.size < 2) continue;
   for (const duplicate of group.paths) {
-    if (duplicate !== group.canonical) replacements.set(duplicate, group.canonical);
+    const stem = (value) => path.basename(value, path.extname(value)).toLowerCase();
+    // Recipes address artwork by name, so deduplication must preserve that name.
+    if (duplicate !== group.canonical && stem(duplicate) === stem(group.canonical)) replacements.set(duplicate, group.canonical);
   }
 }
 
@@ -120,17 +103,6 @@ if (cwebpAvailable) {
     if (nextPath !== currentPath) reference.replace(nextPath);
   }
 
-  let generatedAppSource = fs.readFileSync(appScriptPath, "utf8");
-  let generatedIndexSource = fs.readFileSync(indexPath, "utf8");
-  for (const name of usedCameraShells) {
-    const optimizedPath = optimizePng(path.join(cameraOverlayRoot, name));
-    if (!optimizedPath) continue;
-    const optimizedName = path.basename(optimizedPath);
-    generatedAppSource = generatedAppSource.replaceAll(name, optimizedName);
-    generatedIndexSource = generatedIndexSource.replaceAll(name, optimizedName);
-  }
-  fs.writeFileSync(appScriptPath, generatedAppSource);
-  fs.writeFileSync(indexPath, generatedIndexSource);
 }
 
 for (const file of walkFiles(publicRoot)) {

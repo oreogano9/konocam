@@ -49,6 +49,7 @@ public class KonoPendingCaptureStoreInstrumentedTest {
 
         try {
             Files.write(pending.rawFile.toPath(), new byte[] { 1, 2, 3, 4, 5 });
+            pending.exposureAt = 1791680523123L;
             store.markCaptured(pending);
 
             KonoPendingCaptureStore restartedStore = new KonoPendingCaptureStore(context);
@@ -62,6 +63,7 @@ public class KonoPendingCaptureStoreInstrumentedTest {
             assertEquals(5, recovered.rawFile.length());
             assertEquals("captured", recovered.metadata.optString("state"));
             assertEquals("Durability Test", recovered.payload().optString("cameraName"));
+            assertEquals(pending.exposureAt, recovered.payload().getLong("capturedAt"));
 
             restartedStore.markFailed(recovered, new IllegalStateException("test failure"));
             KonoPendingCaptureStore.PendingCapture retried = new KonoPendingCaptureStore(context).listRecoverable().stream()

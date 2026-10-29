@@ -29,7 +29,7 @@ final class KonoGpuProcessor {
          1f,  1f, 1f, 0f,
     };
 
-    private static final String VERTEX_SHADER = """
+    static final String VERTEX_SHADER = """
         attribute vec2 aPosition;
         attribute vec2 aTexCoord;
         varying vec2 vTexCoord;
@@ -39,7 +39,7 @@ final class KonoGpuProcessor {
         }
         """;
 
-    private static final String FRAGMENT_SHADER = """
+    static final String FRAGMENT_SHADER = """
         precision highp float;
         varying vec2 vTexCoord;
         uniform sampler2D uSource;
@@ -105,8 +105,8 @@ final class KonoGpuProcessor {
             vec3 neighbor = (n + s + e + w) * 0.25;
             color += (source - neighbor) * uSharpen * 1.25;
 
-            float softness = clamp(uSoftness / 3.0, 0.0, 1.0);
-            float radius = 1.5 + softness * 2.5;
+            float softness = uFilmLab > 0.5 ? 0.15 : clamp(uSoftness / 3.0, 0.0, 1.0);
+            float radius = uFilmLab > 0.5 ? 3.2 : 1.5 + softness * 2.5;
             vec3 soft = (
                 sourceAt(vTexCoord + vec2(radius * uPixel.x, 0.0)) +
                 sourceAt(vTexCoord - vec2(radius * uPixel.x, 0.0)) +
@@ -115,13 +115,30 @@ final class KonoGpuProcessor {
             ) * 0.25;
             vec2 centered = vTexCoord * 2.0 - 1.0;
             float edge = smoothstep(0.38, 1.12, length(centered));
-            color = mix(color, soft, softness * (0.08 + edge * 0.28));
+            float softnessMix = uFilmLab > 0.5 ? (0.15 + edge * 0.18) : softness * (0.08 + edge * 0.28);
+            color = mix(color, soft, softnessMix);
+
+            if (uFilmLab > 0.5) {
+                // Pro 400H disposable route: broad print glare, restrained red
+                // halation, and one-element-lens falloff around the spectral LUT.
+                float bloomRadius = 6.0;
+                vec3 broad = (
+                    sourceAt(vTexCoord + vec2(bloomRadius * uPixel.x, 0.0)) +
+                    sourceAt(vTexCoord - vec2(bloomRadius * uPixel.x, 0.0)) +
+                    sourceAt(vTexCoord + vec2(0.0, bloomRadius * uPixel.y)) +
+                    sourceAt(vTexCoord - vec2(0.0, bloomRadius * uPixel.y))
+                ) * 0.25;
+                vec3 glare = max(broad - vec3(0.70), vec3(0.0)) / 0.30;
+                color = 1.0 - (1.0 - color) * (1.0 - glare * 0.25);
+                color.r += max(broad.r - source.r, 0.0) * 0.10;
+                color *= 1.0 - 0.20 * edge * edge;
+            }
 
             gl_FragColor = vec4(filmResponse(color, vTexCoord / uPixel), 1.0);
         }
         """;
 
-    private static final String OVERLAY_FRAGMENT_SHADER = """
+    static final String OVERLAY_FRAGMENT_SHADER = """
         precision highp float;
         varying vec2 vTexCoord;
         uniform sampler2D uBase;
@@ -132,6 +149,8 @@ final class KonoGpuProcessor {
         uniform int uBlendMode;
 
         vec3 blendColors(vec3 base, vec3 overlay) {
+            // NOMO's Water stage uses its polynomial GPUImage soft-light shader.
+            if (uBlendMode == 4) return base * base + 2.0 * overlay * base * (1.0 - base);
             if (uBlendMode == 1) return base * overlay;
             if (uBlendMode == 2) return 1.0 - (1.0 - base) * (1.0 - overlay);
             if (uBlendMode == 3) {
@@ -153,7 +172,9 @@ final class KonoGpuProcessor {
             }
             vec4 overlay = texture2D(uOverlay, overlayUv);
             float amount = clamp(overlay.a * uAlpha, 0.0, 1.0);
-            gl_FragColor = vec4(mix(base.rgb, blendColors(base.rgb, overlay.rgb), amount), base.a);
+            // Android uploads premultiplied PNGs; blending expects straight color.
+            vec3 overlayColor = overlay.a > 0.0 ? overlay.rgb / overlay.a : vec3(0.0);
+            gl_FragColor = vec4(mix(base.rgb, blendColors(base.rgb, overlayColor), amount), base.a);
         }
         """;
 
@@ -162,6 +183,7 @@ final class KonoGpuProcessor {
         static final int MULTIPLY = 1;
         static final int SCREEN = 2;
         static final int OVERLAY = 3;
+        static final int NOMO_SOFT_LIGHT = 4;
 
         final Bitmap bitmap;
         final float alpha;
@@ -193,6 +215,8 @@ final class KonoGpuProcessor {
     private EGLSurface surface = EGL14.EGL_NO_SURFACE;
     private int program;
     private int overlayProgram;
+    private int darkroomProgram;
+    private int focusProgram;
     private int framebuffer;
     private final int[] textures = new int[5];
     private FloatBuffer vertices;
@@ -202,6 +226,10 @@ final class KonoGpuProcessor {
     private int sourceHeight;
     private int outputWidth;
     private int outputHeight;
+    // Scratch storage is only used under the process/release monitor.
+    private ByteBuffer readbackBuffer;
+    private IntBuffer readbackInts;
+    private int[] readbackPixels;
     private long lastOverlayMs;
     private int initializationCount;
     private int lutUploadCount;
@@ -214,6 +242,13 @@ final class KonoGpuProcessor {
         KonoFilmResponse film,
         int grainSeed,
         List<OverlayLayer> overlays
+    ) throws Exception {
+        return process(source,cameraLut,intensity,effects,film,grainSeed,overlays,-1);
+    }
+
+    synchronized Bitmap process(
+        Bitmap source, byte[] cameraLut, double intensity, JSObject effects,
+        KonoFilmResponse film, int grainSeed, List<OverlayLayer> overlays, int rainbowColor
     ) throws Exception {
         int width = source.getWidth();
         int height = source.getHeight();
@@ -260,15 +295,40 @@ final class KonoGpuProcessor {
             GLES20.glUniform3f(GLES20.glGetUniformLocation(program, "uFilmTint"), film.red, film.green, film.blue);
             uniform1f(program, "uFilmSize", film.grainSize);
             uniform1f(program, "uFilmKnee", film.knee);
-            uniform1f(program, "uFilmGrain", effectValue(effects, "nomoGrain") / 10f);
+            uniform1f(program, "uFilmGrain", 0f);
             uniform1f(program, "uFilmSeed", grainSeed);
+            uniform1f(program, "uFilmLab", film.singleUseLab ? 1f : 0f);
+            uniform1f(program, "uOriginalRainbow", film.originalRainbow ? 1f : 0f);
 
             GLES20.glViewport(0, 0, width, height);
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
             assertNoGlError("draw");
 
+            // Reuse the consumed source texture for the developed scan, before frames/dust.
+            GLES20.glUseProgram(darkroomProgram);
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0);
+            attachOutputTexture(textures[0]);
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE2);
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textures[2]);
+            bindVertices(darkroomProgram);
+            uniform1i(darkroomProgram, "uBase", 2);
+            uniform2f(darkroomProgram, "uPixel", 1f/width, 1f/height);
+            uniform1f(darkroomProgram, "uRadius", KonoDarkroom.radius(width,height));
+            uniform1f(darkroomProgram, "uLith", film.lith ? 1f : 0f);
+            uniform1f(darkroomProgram, "uGrain", effectValue(effects,"nomoGrain")/10f*film.grainStrength);
+            uniform1f(darkroomProgram, "uPitch", Math.max(.75f,Math.min(width,height)/1600f)*film.grainSize);
+            uniform1f(darkroomProgram, "uSeed", grainSeed);
+            uniform1f(darkroomProgram, "uExposure", effectValue(effects,"exposure"));
+            uniform1f(darkroomProgram, "uRainbowEnabled", rainbowColor >= 0 ? 1f : 0f);
+            uniform1f(darkroomProgram, "uOriginalRainbow", film.originalRainbow ? 1f : 0f);
+            float[] rainbowTint = KonoRainbow.tint(Math.max(0,rainbowColor));
+            GLES20.glUniform3f(GLES20.glGetUniformLocation(darkroomProgram,"uRainbowTint"),rainbowTint[0],rainbowTint[1],rainbowTint[2]);
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP,0,4);
+            assertNoGlError("darkroom draw");
+
             long overlayStart = android.os.SystemClock.elapsedRealtime();
-            int currentOutput = 2;
+            int currentOutput = 0;
             if (overlays != null) {
                 for (OverlayLayer overlay : overlays) {
                     if (overlay == null || overlay.bitmap == null || overlay.bitmap.isRecycled() || overlay.alpha <= 0) continue;
@@ -285,6 +345,50 @@ final class KonoGpuProcessor {
             EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
             return source;
         } catch (Exception error) {
+            release();
+            throw error;
+        }
+    }
+
+    synchronized void applyFocusSoftness(Bitmap source) {
+        applyFocusSoftness(source, .06);
+    }
+
+    synchronized void applyFocusSoftness(Bitmap source, double percent) {
+        int width = source.getWidth(), height = source.getHeight();
+        try {
+            ensureInitialized();
+            if (!EGL14.eglMakeCurrent(display, surface, surface, context)) throw new IllegalStateException("Unable to activate focus processor");
+            int[] maxTexture = new int[1];
+            GLES20.glGetIntegerv(GLES20.GL_MAX_TEXTURE_SIZE, maxTexture, 0);
+            if (width > maxTexture[0] || height > maxTexture[0]) throw new IllegalArgumentException("Image exceeds GPU texture size");
+            if (focusProgram == 0) focusProgram = linkProgram(VERTEX_SHADER, KonoFocusSoftness.GLSL);
+            uploadSourceTexture(textures[0], source, 0);
+            ensureOutputTextures(width, height);
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, framebuffer);
+            GLES20.glUseProgram(focusProgram);
+            bindVertices(focusProgram);
+            float sigma = KonoFocusSoftness.sigma(width, height, percent);
+            float[] weights = KonoFocusSoftness.kernel(sigma);
+            GLES20.glUniform1fv(GLES20.glGetUniformLocation(focusProgram, "uWeights[0]"), weights.length, weights, 0);
+            uniform1i(focusProgram, "uRadius", Math.min(KonoFocusSoftness.MAX_RADIUS, (int)Math.ceil(3 * sigma)));
+            GLES20.glViewport(0, 0, width, height);
+            for (int pass = 0; pass < 2; pass++) {
+                int input = pass == 0 ? 0 : 2, output = pass == 0 ? 2 : 0;
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE0 + output);
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0);
+                attachOutputTexture(textures[output]);
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE0 + input);
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textures[input]);
+                uniform1i(focusProgram, "uSource", input);
+                uniform1f(focusProgram, "uFramebufferInput", pass);
+                uniform2f(focusProgram, "uStep", pass == 0 ? 1f / width : 0, pass == 1 ? 1f / height : 0);
+                GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+                assertNoGlError("focus softness");
+            }
+            readFramebufferIntoBitmap(source, width, height);
+            EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
+        } catch (RuntimeException error) {
             release();
             throw error;
         }
@@ -314,6 +418,7 @@ final class KonoGpuProcessor {
         }
         program = linkProgram(VERTEX_SHADER, FRAGMENT_SHADER);
         overlayProgram = linkProgram(VERTEX_SHADER, OVERLAY_FRAGMENT_SHADER);
+        darkroomProgram = linkProgram(VERTEX_SHADER, KonoDarkroom.GLSL);
         initializationCount += 1;
         GLES20.glGenTextures(textures.length, textures, 0);
         int[] framebufferValue = new int[1];
@@ -332,6 +437,8 @@ final class KonoGpuProcessor {
                 GLES20.glDeleteTextures(textures.length, textures, 0);
                 if (program != 0) GLES20.glDeleteProgram(program);
                 if (overlayProgram != 0) GLES20.glDeleteProgram(overlayProgram);
+                if (darkroomProgram != 0) GLES20.glDeleteProgram(darkroomProgram);
+                if (focusProgram != 0) GLES20.glDeleteProgram(focusProgram);
             }
             EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
             if (surface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, surface);
@@ -343,6 +450,8 @@ final class KonoGpuProcessor {
         surface = EGL14.EGL_NO_SURFACE;
         program = 0;
         overlayProgram = 0;
+        darkroomProgram = 0;
+        focusProgram = 0;
         framebuffer = 0;
         Arrays.fill(textures, 0);
         vertices = null;
@@ -351,10 +460,13 @@ final class KonoGpuProcessor {
         sourceHeight = 0;
         outputWidth = 0;
         outputHeight = 0;
+        readbackBuffer = null;
+        readbackInts = null;
+        readbackPixels = null;
         lastOverlayMs = 0;
     }
 
-    private static Bitmap lutBitmap(byte[] lut) {
+    static Bitmap lutBitmap(byte[] lut) {
         if (lut == null || lut.length < 32 * 32 * 32 * 3) throw new IllegalArgumentException("Invalid LUT");
         int[] pixels = new int[256 * 128];
         for (int blue = 0; blue < 32; blue++) {
@@ -446,7 +558,7 @@ final class KonoGpuProcessor {
         GLES20.glVertexAttribPointer(texCoord, 2, GLES20.GL_FLOAT, false, 16, vertices);
     }
 
-    private static float[] destinationToOverlayTransform(OverlayLayer overlay, int outputWidth, int outputHeight) {
+    static float[] destinationToOverlayTransform(OverlayLayer overlay, int outputWidth, int outputHeight) {
         if (overlay.tiled) {
             return new float[] {
                 outputWidth / (float)overlay.bitmap.getWidth(), 0, 0,
@@ -492,10 +604,19 @@ final class KonoGpuProcessor {
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
     }
 
-    private static void readFramebufferIntoBitmap(Bitmap bitmap, int width, int height) {
+    private void readFramebufferIntoBitmap(Bitmap bitmap, int width, int height) {
         int rowsPerChunk = Math.max(1, Math.min(128, (2 * 1024 * 1024) / Math.max(4, width * 4)));
-        ByteBuffer buffer = ByteBuffer.allocateDirect(width * rowsPerChunk * 4).order(ByteOrder.nativeOrder());
-        int[] pixels = new int[width * rowsPerChunk];
+        int requiredPixels = width * rowsPerChunk;
+        if (readbackBuffer == null || readbackPixels.length < requiredPixels) {
+            ByteBuffer buffer = ByteBuffer.allocateDirect(requiredPixels * 4).order(ByteOrder.nativeOrder());
+            int[] pixels = new int[requiredPixels];
+            readbackBuffer = buffer;
+            readbackInts = buffer.asIntBuffer();
+            readbackPixels = pixels;
+        }
+        ByteBuffer buffer = readbackBuffer;
+        IntBuffer ints = readbackInts;
+        int[] pixels = readbackPixels;
         for (int outputY = 0; outputY < height; outputY += rowsPerChunk) {
             int rowCount = Math.min(rowsPerChunk, height - outputY);
             int glY = height - outputY - rowCount;
@@ -503,7 +624,8 @@ final class KonoGpuProcessor {
             buffer.limit(width * rowCount * 4);
             GLES20.glReadPixels(0, glY, width, rowCount, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buffer);
             assertNoGlError("readPixels");
-            IntBuffer ints = buffer.order(ByteOrder.nativeOrder()).asIntBuffer();
+            ints.clear();
+            ints.limit(width * rowCount);
             for (int destinationRow = 0; destinationRow < rowCount; destinationRow++) {
                 int sourceRow = rowCount - 1 - destinationRow;
                 int destinationOffset = destinationRow * width;

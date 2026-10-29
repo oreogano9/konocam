@@ -1,0 +1,34 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {cameraGesture,cameraRelativeDelta} from '../web/cameraNavigation.js';
+import {readCameraRating,setCameraRating,sampleDescriptor,hashSample} from '../web/cameraSamples.js';
+import {isSettingsKey} from '../web/settingsSync.js';
+const data=new Map([['analoguecam-favorite-cameras','["camera-4"]']]);
+const storage={getItem:key=>data.get(key)??null,setItem:(key,value)=>data.set(key,value),removeItem:key=>data.delete(key)};
+assert.equal(readCameraRating(storage,'camera-4'),1);
+setCameraRating(storage,'camera-4',3);assert.equal(readCameraRating(storage,'camera-4'),3);
+setCameraRating(storage,'camera-4',0);assert.deepEqual(JSON.parse(storage.getItem('analoguecam-favorite-cameras')),[]);
+assert.equal(isSettingsKey('kono-camera-rating:camera-4'),true);
+assert.equal(isSettingsKey('kono-camera-sample:spk-pro-400h'),true);
+assert.equal(isSettingsKey('kono-camera-sample-pending:camera-4'),false);
+assert.equal(sampleDescriptor(storage,'camera-4'),null);
+storage.setItem('kono-camera-sample:camera-4',JSON.stringify({sourceHash:'a'.repeat(64)}));
+assert.equal(sampleDescriptor(storage,'camera-4').sourceHash,'a'.repeat(64));
+for(const angle of [0,90,180,270]) {
+  const r=angle*Math.PI/180;
+  const transform=(x,y)=>[x*Math.cos(r)-y*Math.sin(r),x*Math.sin(r)+y*Math.cos(r)];
+  assert.equal(cameraGesture(...transform(100,0),angle),'cameras');
+  assert.equal(cameraGesture(...transform(-100,0),angle),'gallery');
+  assert.equal(cameraGesture(...transform(0,-100),angle),'frames');
+  assert.equal(cameraGesture(...transform(0,100),angle),'quick-settings');
+  assert.equal(cameraGesture(...transform(3,4),angle),null);
+}
+assert.ok(Math.abs(cameraRelativeDelta(0,100,90).x-100)<1e-6);
+assert.equal((await hashSample('same')),await hashSample('same'));
+const app=readFileSync(new URL('../web/app.js',import.meta.url),'utf8');
+assert.match(app,/if\(cameraNavigation\)return;/);
+assert.match(app,/if\(cameraSamplePicker\) \{previewCameraSampleItem\(item\);return;\}/);
+assert.match(app,/processPhotoStack\(\{\.\.\.job.payload/);
+const preview=app.slice(app.indexOf('async function previewCameraSampleItem'),app.indexOf('async function assignCameraSampleItem'));
+assert.doesNotMatch(preview,/saveGalleryBlob|writeGalleryItem|processAndSave/);
+console.log('Camera sample integration tests passed: ratings, migration, sync keys, all gesture rotations, preview-only route.');

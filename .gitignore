@@ -5,6 +5,7 @@ node_modules/
 ios/App/DerivedData/
 dist/altstore/
 dist/android/
+dist/github/
 output/
 **/xcuserdata/
 *.xcuserstate

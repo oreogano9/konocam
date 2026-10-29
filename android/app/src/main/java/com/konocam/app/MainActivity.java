@@ -1,11 +1,18 @@
 package com.konocam.app;
 
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.os.Bundle;
+import android.os.Build;
 import android.view.KeyEvent;
+import android.view.WindowManager;
+import android.util.Log;
 
 import androidx.activity.OnBackPressedCallback;
 import androidx.core.splashscreen.SplashScreen;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.PluginHandle;
@@ -19,7 +26,14 @@ public class MainActivity extends BridgeActivity {
         SplashScreen.installSplashScreen(this);
         setTheme(R.style.AppTheme_NoActionBar);
         registerPlugin(KonoNativeBridgePlugin.class);
+        registerPlugin(KonoSettingsSyncPlugin.class);
         super.onCreate(savedInstanceState);
+        // The app covers the resize and animates the page reveal itself. Avoid
+        // a second framework animation of the old window snapshot.
+        WindowManager.LayoutParams attributes = getWindow().getAttributes();
+        attributes.rotationAnimation = WindowManager.LayoutParams.ROTATION_ANIMATION_JUMPCUT;
+        getWindow().setAttributes(attributes);
+        hideStatusBar();
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
@@ -27,6 +41,34 @@ public class MainActivity extends BridgeActivity {
             }
         });
         deliverQuickShotIntent(getIntent());
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration configuration) {
+        super.onConfigurationChanged(configuration);
+        hideStatusBar();
+        Log.i("KonoOrientation", "layout=" + configuration.orientation
+            + " dp=" + configuration.screenWidthDp + "x" + configuration.screenHeightDp);
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        hideStatusBar();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) hideStatusBar();
+    }
+
+    private void hideStatusBar() {
+        WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(
+            getWindow(), getWindow().getDecorView());
+        controller.setSystemBarsBehavior(
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+        controller.hide(WindowInsetsCompat.Type.statusBars());
     }
 
     @Override
@@ -41,13 +83,15 @@ public class MainActivity extends BridgeActivity {
         int keyCode = event.getKeyCode();
         boolean recognizedShutterKey = keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
                 || keyCode == KeyEvent.KEYCODE_CAMERA
-                || keyCode == KeyEvent.KEYCODE_PROG_RED;
+                || keyCode == KeyEvent.KEYCODE_PROG_RED
+                || (isJellyDevice() && keyCode == 401);
         boolean recognizedZoomKey = keyCode == KeyEvent.KEYCODE_VOLUME_UP;
         PluginHandle handle = bridge == null ? null : bridge.getPlugin("KonoNativeBridge");
         KonoNativeBridgePlugin plugin = handle != null && handle.getInstance() instanceof KonoNativeBridgePlugin instance
             ? instance
             : null;
-        boolean programmableShutterKey = keyCode == KeyEvent.KEYCODE_CAMERA || keyCode == KeyEvent.KEYCODE_PROG_RED;
+        boolean programmableShutterKey = keyCode == KeyEvent.KEYCODE_CAMERA
+            || keyCode == KeyEvent.KEYCODE_PROG_RED || (isJellyDevice() && keyCode == 401);
         boolean shutterRequested = false;
         if (plugin != null && programmableShutterKey && event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
             shutterRequested = plugin.requestHardwareShutterGesture("programmableKey", "down");
@@ -104,7 +148,13 @@ public class MainActivity extends BridgeActivity {
         boolean hasProgrammableFlags = (intent.getFlags() & requiredFlags) == requiredFlags;
         boolean targetsMainActivity = intent.getComponent() != null
             && intent.getComponent().getClassName().endsWith(".MainActivity");
-        return targetsMainActivity && hasProgrammableFlags && (action == null || action.isBlank());
+        return KonoLaunchIntentPolicy.isProgrammableButton(
+            action, targetsMainActivity, hasProgrammableFlags, isJellyDevice(),
+            intent.hasCategory(Intent.CATEGORY_LAUNCHER), intent.getSourceBounds() != null);
+    }
+
+    private static boolean isJellyDevice() {
+        return Build.MODEL != null && Build.MODEL.toLowerCase(java.util.Locale.ROOT).contains("jelly");
     }
 
     private void deliverLaunchIntentWhenReady(
@@ -114,26 +164,25 @@ public class MainActivity extends BridgeActivity {
         String trigger,
         int attempt
     ) {
-        getWindow().getDecorView().postDelayed(() -> {
-            PluginHandle handle = bridge == null ? null : bridge.getPlugin("KonoNativeBridge");
-            if (handle != null && handle.getInstance() instanceof KonoNativeBridgePlugin plugin) {
-                boolean cameraReady = plugin.isHardwareShutterReady();
-                boolean shouldCapture = KonoLaunchIntentPolicy.shouldCapture(
-                    quickShotAlias,
-                    jellyProgrammableButton,
-                    cameraReady
-                );
-                plugin.recordLaunchIntent(intent, quickShotAlias, cameraReady, shouldCapture, trigger);
-                if (shouldCapture) plugin.requestHardwareShutter(trigger);
-            } else if (attempt < 4) {
-                deliverLaunchIntentWhenReady(
-                    intent,
-                    quickShotAlias,
-                    jellyProgrammableButton,
-                    trigger,
-                    attempt + 1
-                );
-            }
-        }, attempt == 0 ? 0 : 250L * attempt);
+        PluginHandle handle = bridge == null ? null : bridge.getPlugin("KonoNativeBridge");
+        if (handle != null && handle.getInstance() instanceof KonoNativeBridgePlugin plugin) {
+            boolean cameraReady = plugin.isHardwareShutterReady();
+            boolean shouldCapture = KonoLaunchIntentPolicy.shouldCapture(
+                quickShotAlias,
+                jellyProgrammableButton,
+                cameraReady
+            );
+            plugin.recordLaunchIntent(intent, quickShotAlias, cameraReady, shouldCapture, trigger);
+            if (shouldCapture) plugin.requestHardwareShutter(trigger);
+            else if (jellyProgrammableButton) plugin.requestHardwareCameraReturn(trigger);
+        } else if (attempt < 4) {
+            getWindow().getDecorView().postDelayed(() -> deliverLaunchIntentWhenReady(
+                intent,
+                quickShotAlias,
+                jellyProgrammableButton,
+                trigger,
+                attempt + 1
+            ), 250L * (attempt + 1));
+        }
     }
 }

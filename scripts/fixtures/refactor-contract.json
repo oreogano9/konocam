@@ -1,0 +1,33 @@
+{
+  "preferences": {
+    "readStoredCameraPermission": null,
+    "readStoredSelectedCamera": null,
+    "readStoredFavoriteCameras": [],
+    "readStoredGalleryTwoColumn": false,
+    "readStoredGalleryDisplayLimit": "default",
+    "readStoredTheme": "dark",
+    "readStoredAccentColor": "#c28538",
+    "readStoredHalfSizeSave": false,
+    "readStoredMinimalMode": true,
+    "readStoredLevelGuide": true,
+    "readStoredFocalLabel": false,
+    "readStoredMonochromePreview": false,
+    "readStoredGalleryRotation": false,
+    "readStoredVisualLevel": false,
+    "readStoredVisualLevelClick": false,
+    "readStoredHighlightPriority": false,
+    "readStoredZoomHaptics": true,
+    "readStoredSingleUseLab": false,
+    "readStoredShutterLongPressAction": "gif",
+    "readStoredGifDuration": "2",
+    "readStoredGifBoomerang": false,
+    "readStoredFocusDistance": "closest",
+    "readStoredLevelZone": "wide"
+  },
+  "shaderHashes": {
+    "vertexShaderSource": "dd227f941652ea7d26be796ab7e0f93382070378d3cff8b5ae6aef5419127584",
+    "lookupFragmentShaderSource": "bfcd3185e35f90b669bbbe52d350677297567d89313fdc174a3810462cebcc1b",
+    "effectsFragmentShaderSource": "797011c3749bc502e159265b34659d255edc60db1867151d6045c5b07fcf2950",
+    "blitFragmentShaderSource": "5b7a446a57aca4693ecffdff2de07839dff994b55f4d04271aad752c8d21f0fe"
+  }
+}

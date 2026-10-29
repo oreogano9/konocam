@@ -53,6 +53,13 @@ Publish the current IPA, source JSON, and icon as release assets:
 npm run altstore:github
 ```
 
+Publishing requires a clean worktree with local `HEAD` already pushed to GitHub `main`, then rebuilds the IPA before upload. Emergency overrides are available but should be rare:
+
+```sh
+ALTSTORE_SKIP_BUILD=1 npm run altstore:github
+ALTSTORE_ALLOW_DIRTY=1 ALTSTORE_ALLOW_UNPUSHED=1 npm run altstore:github
+```
+
 Then add this stable source URL in AltStore:
 
 ```text
@@ -66,9 +73,8 @@ The IPA is hosted as a GitHub Release asset because it is too large to commit di
 For every shared build:
 
 1. Bump `MARKETING_VERSION` or `CURRENT_PROJECT_VERSION` in Xcode.
-2. Run `npm run altstore:ipa`.
-3. Run `ALTSTORE_BASE_URL=https://your-domain.example/kono npm run altstore:source`.
-4. Upload the new IPA, source JSON, and icon.
+2. Commit and push the release source to GitHub `main`.
+3. Run `npm run altstore:github` to rebuild and publish the IPA/source assets.
 
 Friends still install/sign through their own AltStore setup. Free Apple IDs still have the normal AltStore refresh limits.
 

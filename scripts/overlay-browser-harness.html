@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en" data-app-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Overlay picker validation</title>
+<link rel="stylesheet" href="../web/styles.css"><link rel="stylesheet" href="../web/overlayBrowser.css">
+</head><body data-theme="dark">
+<button id="open" type="button">Open artwork picker</button><p id="selection">Selected: stock</p>
+<script type="module">
+import {buildOverlayCatalog} from '../web/overlayCatalog.js';
+import {createOverlayBrowser} from '../web/overlayBrowser.js';
+const cameras = await (await fetch('../web/nomo-cameras/cameras.json')).json();
+let selected = 'stock';
+const browser = createOverlayBrowser({catalog:buildOverlayCatalog(cameras),assetsRoot:'../web/nomo-cameras',
+ getSelection:()=>selected,onSelect:async id=>{selected=id;document.querySelector('#selection').textContent=`Selected: ${id}`;}});
+document.querySelector('#open').addEventListener('click',()=>browser.open());
+</script></body></html>

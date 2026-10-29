@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><base href="/web/"><title>KONO indicator verification</title>
+<link rel="stylesheet" href="../web/adaptiveShell.css">
+<style>
+html,body{margin:0;background:#000;color:#eee;font-family:monospace;}
+.camera-device-frame{position:absolute!important;left:50%;top:50%;width:var(--test-width,100vw)!important;height:var(--test-height,100dvh)!important;margin:0;transform:translate(-50%,-50%) rotate(var(--test-angle,0deg));}
+.camera-preview-slot{position:absolute;background:#314142;}
+button{position:absolute;}#controls{position:fixed;left:12px;top:12px;z-index:50;background:#222;padding:8px;max-width:210px;font-size:12px;}
+#controls button{position:static;}#controls label{display:block;}#settings{position:relative;max-width:360px;margin:auto;}
+#settings label{display:block;}#settings button{position:static;}
+</style></head>
+<body class="minimal-camera-shell camera-mode-active adaptive-shell-active">
+<div class="camera-device-frame"><div class="camera-preview-slot" id="cameraPreviewSlot"></div><button id="cameraFlashToggleButton"></button><button id="cameraFacingToggleButton"></button><button id="cameraCropToggleButton"></button><button id="cameraCaptureButton"></button></div>
+<div id="settings"><select id="lookSelect"><option value="camera-4">135 GR</option></select><label><input id="visualLevelToggle" type="checkbox">Guide</label></div>
+<div id="controls"><label>Level <input id="level" type="range" min="0" max="100" value="81"></label><label><input id="charge" type="checkbox" checked>Charging</label><label><input id="available" type="checkbox" checked>Available</label><label>Orientation<select id="orientation"><option value="portrait">Portrait</option><option value="landscape">Landscape</option><option value="reverse">Reverse landscape</option></select></label><button id="capture">Successful photo</button><button id="hide">Hide/show</button></div>
+<script type="module">
+import {startAdaptiveShell} from '../web/adaptiveShell.js';
+import {commitFilmShot,readFilmRoll} from '../web/filmCounter.js';
+let listener;
+window.Capacitor={Plugins:{KonoNativeBridge:{watchBattery:async()=>({percent:available.checked?Number(level.value):null,charging:charge.checked}),addListener:(name,fn)=>{if(name==='nativeBatteryChanged')listener=fn;return Promise.resolve({remove(){}});}}}};
+startAdaptiveShell(()=>{
+ const slot=document.getElementById('cameraPreviewSlot'),frame=document.querySelector('.camera-device-frame');
+ for(const [key,css] of [['left','--adaptive-x'],['top','--adaptive-y'],['width','--adaptive-w'],['height','--adaptive-h']])slot.style[key]=frame.style.getPropertyValue(css);
+});
+for(const id of ['level','charge','available'])document.getElementById(id).addEventListener('input',()=>listener({percent:available.checked?Number(level.value):null,charging:charge.checked}));
+function orient(){
+ const frame=document.querySelector('.camera-device-frame');
+ const landscape=orientation.value!=='portrait';
+ frame.style.setProperty('--test-width',(landscape?innerHeight:innerWidth)+'px');
+ frame.style.setProperty('--test-height',(landscape?innerWidth:innerHeight)+'px');
+ frame.style.setProperty('--test-angle',landscape?(orientation.value==='reverse'?-90:90)+'deg':'0deg');
+}
+orientation.addEventListener('change',orient);window.addEventListener('resize',orient);orient();
+capture.addEventListener('click',()=>commitFilmShot('test-'+Date.now(),readFilmRoll(localStorage).id));
+hide.addEventListener('click',()=>document.body.classList.toggle('camera-mode-active'));
+</script></body></html>

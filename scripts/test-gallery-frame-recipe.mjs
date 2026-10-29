@@ -1,0 +1,13 @@
+import assert from 'node:assert/strict';
+import {galleryFrameRecipe} from '../web/galleryFrameRecipe.js';
+const defaults={highlight:{enabled:false,value:0},dust:{enabled:true,value:4}};
+const legacy=galleryFrameRecipe({filterIntensity:.7,adjustments:{highlights:-2},konoEffects:{dust:0},overlaySelections:{frame:3}},defaults);
+assert.deepEqual(legacy.effects.highlight,{enabled:true,value:-2});
+assert.deepEqual(legacy.effects.dust,{enabled:false,value:0});
+assert.equal(legacy.intensity,.7);assert.equal(legacy.overlaySelections.frame,3);
+assert.equal(defaults.dust.value,4);
+const recipe={nativeStack:{filter:{universalOverlay:'none'},effects:defaults,intensity:.8}};
+const copy=galleryFrameRecipe(recipe,{});copy.effects.dust.value=9;
+assert.equal(recipe.nativeStack.effects.dust.value,4);
+assert.equal(copy.filter.universalOverlay,'none');
+console.log('Gallery frame recipes preserve adjustments, disabled effects, variants and intensity without mutating originals.');

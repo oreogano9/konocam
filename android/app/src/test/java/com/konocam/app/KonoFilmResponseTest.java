@@ -4,6 +4,26 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class KonoFilmResponseTest {
+    @Test public void funsaverVariantsHaveExplicitFilmResponse() {
+        KonoFilmResponse daylight=KonoFilmResponse.forCamera("FUNSAVER Daylight");
+        KonoFilmResponse classic=KonoFilmResponse.forCamera("FUNSAVER Classic");
+        KonoFilmResponse flash=KonoFilmResponse.forCamera("FUNSAVER Flash");
+        assertTrue(daylight.grainSize<classic.grainSize);
+        assertEquals(classic.grainSize,flash.grainSize,0);
+        assertFalse(daylight.singleUseLab);
+        assertFalse(flash.singleUseLab);
+    }
+    @Test public void ektarHasFineGrainAndNeutralResponse() {
+        KonoFilmResponse film = KonoFilmResponse.forCamera("Ektar 100");
+        assertTrue(film.grainSize < KonoFilmResponse.forCamera("135 B").grainSize);
+        for (float v = 0; v <= 1; v += .01f) {
+            float[] c = {v, v, v};
+            film.apply(c, 0, .2f, 31, 90, 120, 1600, 2400);
+            assertEquals(c[0], c[1], 0);
+            assertEquals(c[1], c[2], 0);
+            assertTrue(c[0] >= 0 && c[0] <= 1);
+        }
+    }
     @Test public void highlightsStayOrderedAboveWhiteAndPreserveHue() {
         KonoFilmResponse film=KonoFilmResponse.forCamera("135 B");
         float previous=0;
@@ -44,6 +64,12 @@ public class KonoFilmResponseTest {
         KonoFilmResponse.forCamera("135 B").apply(skin,0,0,0,0,0,1600,2400);
         KonoFilmResponse.forCamera("135 B").apply(black,-2,1,0,0,0,1600,2400);
         assertArrayEquals(original,skin,.0001f); assertArrayEquals(new float[3],black,0);
+    }
+    @Test public void singleUseLabProfileSelectsDedicatedMobileRoute() {
+        KonoFilmResponse film=KonoFilmResponse.forCamera("SPK - PRO 400H");
+        assertTrue(film.singleUseLab);
+        assertEquals(3.4f,film.grainStrength,0);
+        assertEquals(2.5f,film.grainSize,0);
     }
     private double variance(float tone,float exposure) {
         KonoFilmResponse film=KonoFilmResponse.forCamera("135 GR");

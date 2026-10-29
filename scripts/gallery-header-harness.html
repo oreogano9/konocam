@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Gallery physical-edge header check</title>
+<style>
+body{background:#242424;color:#fff;font:14px monospace;margin:20px}section{display:inline-block;vertical-align:top;margin:10px}iframe{border:1px solid #555;display:block}pre{white-space:pre-wrap;max-width:597px}
+</style>
+<h1>Gallery header: portrait edge preserved</h1>
+<script type="module">
+for(const [name,width,height,turn] of [['Portrait',349,597,0],['Landscape',597,349,90],['Reverse landscape',597,349,270]]) {
+  const section=document.createElement('section'),heading=document.createElement('h2'),frame=document.createElement('iframe'),report=document.createElement('pre');
+  heading.textContent=name;frame.width=width;frame.height=height;frame.title=name;
+  const icon='<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="white"><path d="M3 7h18v14H3ZM8 7l2-3h4l2 3"/><circle cx="12" cy="13" r="4"/></svg>';
+  frame.srcdoc=`<!doctype html><html data-gallery-display-turn="${turn}"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/web/styles.css"><style>:root{--ui-bg:#000;--ui-text:#fff;--ui-line:#222;--ui-accent:#be899b}body{margin:0;padding:0;background:#000}.mobile-gallery{display:block!important;width:100%;height:100dvh;overflow:auto}h1{margin:0}.eyebrow{color:#be899b}.mobile-gallery__grid{display:grid;gap:16px;grid-template-columns:1fr;padding:16px}.mobile-gallery__item img{display:block;width:100%;height:100%;object-fit:contain}</style><body class="gallery-rotation-enabled"><section id="mobileGallery" class="mobile-gallery"><div class="mobile-gallery__header"><div><p class="eyebrow">KONO CAM</p><h1>GALLERY</h1></div><div class="mobile-gallery__actions"><button aria-label="Camera">${icon}</button><button aria-label="Settings">${icon}</button></div></div><div id="galleryGrid" class="mobile-gallery__grid">${[1,2,3].map(i=>`<article class="mobile-gallery__item" style="--gallery-item-aspect:1.5"><button><img src="/web/assets/camera-sample-default.jpg" alt="Sample ${i}"></button></article>`).join('')}</div><div id="galleryCloudSyncProgress">&#8595; 104/324</div></section></body></html>`;
+  frame.srcdoc=frame.srcdoc.replace('<div><p class="eyebrow">','<div class="mobile-gallery__title"><p class="eyebrow">')
+    .replace('<h1>GALLERY</h1></div>','<h1>GALLERY</h1><output id="galleryCloudSyncProgress">&#8595; 104/324</output></div>')
+    .replace('<div id="galleryCloudSyncProgress">&#8595; 104/324</div>','');
+  frame.addEventListener('load',()=>{
+    const win=frame.contentWindow,doc=frame.contentDocument,header=doc.querySelector('.mobile-gallery__header'),rect=header.getBoundingClientRect(),grid=doc.querySelector('#galleryGrid');
+    const expected=turn===0 ? rect.top===0 && rect.height<90 : rect.width<90 && rect.height>200 && win.getComputedStyle(grid).marginTop==='0px' && grid.getBoundingClientRect().height===height && (turn===90 ? Math.abs(rect.left)<1 : Math.abs(rect.right-width)<1);
+    const status=doc.querySelector('#galleryCloudSyncProgress'),statusBounds=status.getBoundingClientRect();
+    const withinHeader=statusBounds.left>=rect.left-1 && statusBounds.right<=rect.right+1 && statusBounds.top>=rect.top-1 && statusBounds.bottom<=rect.bottom+1;
+    report.textContent=`${expected && withinHeader?'PASS':'FAIL'} header bounds: ${[rect.x,rect.y,rect.width,rect.height].map(v=>Math.round(v)).join(', ')}\nPhoto top margin: ${win.getComputedStyle(grid).marginTop}\nSync icons inside header: ${withinHeader}`;
+    section.dataset.result=expected && withinHeader?'pass':'fail';
+  });
+  section.append(heading,frame,report);document.body.append(section);
+}
+</script>
+</html>

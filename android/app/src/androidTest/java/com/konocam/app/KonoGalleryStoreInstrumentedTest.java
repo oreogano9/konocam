@@ -58,7 +58,10 @@ public class KonoGalleryStoreInstrumentedTest {
             assertTrue(processedFile.isFile());
             assertTrue(originalFile.isFile());
             assertTrue(thumbnailFile.isFile());
-            assertArrayEquals(original, Files.readAllBytes(originalFile.toPath()));
+            byte[] savedOriginal = Files.readAllBytes(originalFile.toPath());
+            Bitmap before = android.graphics.BitmapFactory.decodeByteArray(original, 0, original.length);
+            Bitmap after = android.graphics.BitmapFactory.decodeByteArray(savedOriginal, 0, savedOriginal.length);
+            try { assertTrue(before.sameAs(after)); } finally { before.recycle(); after.recycle(); }
 
             byte[] replacement = jpeg(120, 80, Color.rgb(30, 200, 90));
             item = store.replace(
@@ -73,7 +76,7 @@ public class KonoGalleryStoreInstrumentedTest {
             assertEquals("Replacement Camera", item.optString("cameraName"));
             assertEquals(120, item.optInt("width"));
             assertEquals(80, item.optInt("height"));
-            assertArrayEquals(original, Files.readAllBytes(originalFile.toPath()));
+            assertArrayEquals(savedOriginal, Files.readAllBytes(originalFile.toPath()));
 
             JSONArray page = store.list(0, 120).getJSONArray("items");
             assertNotNull(page);
@@ -125,6 +128,41 @@ public class KonoGalleryStoreInstrumentedTest {
             movingMetadata.delete();
             missingMetadata.delete();
         }
+    }
+
+    @Test
+    public void captureTimestampSurvivesJpegPngAndEditing() throws Exception {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        assertEquals("com.konocam.app.debug", context.getPackageName());
+        KonoGalleryStore store = new KonoGalleryStore(context);
+        long capturedAt = java.time.Instant.parse("2026-10-11T01:02:03.123Z").toEpochMilli();
+        byte[] original = jpeg(64, 96, Color.RED);
+        Bitmap pngBitmap = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888);
+        pngBitmap.eraseColor(Color.TRANSPARENT);
+        ByteArrayOutputStream pngOutput = new ByteArrayOutputStream();
+        pngBitmap.compress(Bitmap.CompressFormat.PNG, 100, pngOutput);
+        pngBitmap.recycle();
+        JSObject item = null;
+        try {
+            item = store.write(jpeg(96, 64, Color.BLUE), original, "dated.jpg", "Date Test",
+                new JSObject().put("capturedAt", capturedAt), pngOutput.toByteArray());
+            assertEquals(capturedAt, item.getLong("createdAt"));
+            assertEquals(capturedAt, item.getLong("orderAt"));
+            for (String field : new String[]{"fileUrl", "originalFileUrl", "transparentFileUrl"}) {
+                File photo = file(item.getString(field));
+                androidx.exifinterface.media.ExifInterface exif = new androidx.exifinterface.media.ExifInterface(photo);
+                assertEquals("2026:10:11 01:02:03", exif.getAttribute(androidx.exifinterface.media.ExifInterface.TAG_DATETIME_ORIGINAL));
+                assertEquals("123", exif.getAttribute(androidx.exifinterface.media.ExifInterface.TAG_SUBSEC_TIME_ORIGINAL));
+                assertEquals("+00:00", exif.getAttribute(androidx.exifinterface.media.ExifInterface.TAG_OFFSET_TIME_ORIGINAL));
+                assertEquals(capturedAt, KonoGalleryStore.photoDate(photo, 0));
+            }
+            Bitmap transparent = android.graphics.BitmapFactory.decodeFile(file(item.getString("transparentFileUrl")).getPath());
+            try { assertEquals(0, Color.alpha(transparent.getPixel(0, 0))); } finally { transparent.recycle(); }
+            item = store.replace(item.getString("fileUrl"), item.getString("originalFileUrl"), jpeg(96, 64, Color.GREEN),
+                "edited.jpg", "Edited", new JSObject());
+            assertEquals(capturedAt, item.getLong("capturedAt"));
+            assertEquals(capturedAt, KonoGalleryStore.photoDate(file(item.getString("fileUrl")), 0));
+        } finally { if (item != null) store.delete(item.getString("fileUrl")); }
     }
 
     @Test

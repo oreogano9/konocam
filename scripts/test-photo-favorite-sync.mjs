@@ -1,0 +1,23 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+
+const native = name => fs.readFileSync(new URL(`../android/app/src/main/java/com/konocam/app/${name}.java`, import.meta.url), 'utf8');
+const bridge = native('KonoNativeBridgePlugin');
+const cloud = native('KonoCloudSyncManager');
+const store = native('KonoGalleryStore');
+const method = (source, start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
+const favorite = method(bridge, 'public void setGalleryFavorite(', 'public void replaceGalleryItemData(');
+assert.match(favorite, /galleryStore.setFavorite/);
+assert.match(favorite, /scheduleFavoriteSync/);
+assert.doesNotMatch(favorite, /enqueue\(/, 'Favorite-only edits must not create image revisions');
+assert.match(cloud, /_favorites\/devices\//);
+assert.match(cloud, /client.put\(prefix \+ favoriteDeviceId\(context\) \+ "\.json"/);
+assert.match(cloud, /android.provider.Settings.Secure.ANDROID_ID/);
+assert.ok(cloud.indexOf('syncFavorites(context, preferences, client)') < cloud.indexOf('pullGallery(context, preferences, client)'));
+const imported = method(store, 'synchronized boolean importCloudRecord(', 'synchronized void setItemWriteListener(');
+assert.match(imported, /favoriteSnapshot\(\)/);
+assert.ok(imported.indexOf('copyFavorite(favorite, item)') < imported.indexOf('writeAtomic('), 'Preserve favorite before committing incoming photo metadata');
+assert.match(store, /favoriteRevision|favoriteUpdatedAt/);
+assert.match(store, /revision.doubleValue\(\) == revision.longValue\(\)/);
+assert.match(store, /writeFavorites\(entries\)/);
+console.log('Photo favorite integration guards passed: independent device snapshots, durable local records, guarded merge, no image enqueue, import preservation.');

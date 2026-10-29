@@ -11,8 +11,10 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
 import android.os.Trace;
+import android.os.ParcelFileDescriptor;
 import android.provider.MediaStore;
 import android.util.Size;
+import androidx.exifinterface.media.ExifInterface;
 
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -33,8 +35,23 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 
+// getDateTimeOriginal is library-restricted but stable in the pinned exifinterface 1.4.2; recheck on upgrade.
+@android.annotation.SuppressLint("RestrictedApi")
 final class KonoGalleryStore {
+    private static volatile KonoGalleryStore liveStore;
+    private static final java.util.concurrent.ConcurrentHashMap<String,Object> syncTransfers=new java.util.concurrent.ConcurrentHashMap<>();
+    static boolean claimSyncTransfer(String id,Object owner){if(owner==null)return false;Object existing=syncTransfers.putIfAbsent(id,owner);return existing==null || existing==owner;}
+    static void releaseSyncTransfer(String id,Object owner){if(owner!=null)syncTransfers.remove(id,owner);}
+    static void releaseSyncTransfers(Object owner){if(owner!=null)syncTransfers.entrySet().removeIf(entry->entry.getValue()==owner);}
+
+    static KonoGalleryStore forCloud(Context context) throws IOException {
+        KonoGalleryStore store = liveStore;
+        return store == null ? new KonoGalleryStore(context) : store;
+    }
     interface ItemWriteListener {
         void onItemWritten(JSObject item);
     }
@@ -48,6 +65,10 @@ final class KonoGalleryStore {
     private long indexedDirectoryModified = Long.MIN_VALUE;
     private int indexRebuildCount;
     private ItemWriteListener itemWriteListener;
+    private Runnable changeListener;
+    synchronized void setChangeListener(Runnable listener){changeListener=listener;}
+    synchronized void syncMetadataChanged(){changed();}
+    private void changed(){if(changeListener!=null)changeListener.run();}
 
     KonoGalleryStore(Context context) throws IOException {
         this.context = context.getApplicationContext();
@@ -55,6 +76,150 @@ final class KonoGalleryStore {
         if (!directory.exists() && !directory.mkdirs()) {
             throw new IOException("Unable to create the app gallery");
         }
+        liveStore = this;
+    }
+
+    synchronized JSObject setFavorite(String fileUrl, boolean favorite) throws Exception {
+        File photo = requireGalleryFile(fileUrl);
+        File metadata = new File(directory, findId(photo) + ".json");
+        JSObject item = readMetadata(metadata);
+        if (item == null) throw new IOException("Photo metadata is unavailable");
+        JSONObject entries = favoriteSnapshot();
+        JSONObject previous = entries.optJSONObject(item.getString("id"));
+        long revision = KonoPhotoFavoritePolicy.nextRevision(System.currentTimeMillis(),
+            Math.max(item.optLong("favoriteUpdatedAt", 0), previous == null ? 0 : previous.optLong("favoriteUpdatedAt")));
+        item.put("favorite", favorite).put("favoriteUpdatedAt", revision)
+            .put("favoriteDeviceId", KonoCloudSyncManager.favoriteDeviceId(context));
+        if (KonoCloudSyncManager.eligible(item)) {
+            entries.put(item.getString("id"), favoriteRecord(item));
+            writeFavorites(entries);
+        }
+        writeAtomic(metadata, item.toString(2).getBytes(StandardCharsets.UTF_8));
+        updateIndex(item);
+        return item;
+    }
+
+    synchronized JSONObject favoriteSnapshot() throws Exception {
+        return favoriteSnapshot(false);
+    }
+
+    synchronized JSONObject favoriteSnapshot(boolean includeAll) throws Exception {
+        File journal = new File(context.getFilesDir(), "PhotoFavorites.json");
+        JSONObject entries = journal.isFile()
+            ? new JSONObject(new String(readAll(journal), StandardCharsets.UTF_8)) : new JSONObject();
+        ensureIndex();
+        boolean changed = false;
+        for (JSObject item : itemIndex) {
+            if (includeAll || KonoCloudSyncManager.eligible(item)) changed |= mergeFavorite(entries, item.getString("id"), favoriteRecord(item));
+        }
+        if (changed) writeFavorites(entries);
+        return entries;
+    }
+
+    synchronized boolean mergeFavorites(JSONObject incoming) throws Exception {
+        return mergeFavorites(incoming, false);
+    }
+
+    synchronized boolean mergeFavorites(JSONObject incoming, boolean includeAll) throws Exception {
+        JSONObject entries = favoriteSnapshot(includeAll);
+        boolean changed = false;
+        java.util.Iterator<String> keys = incoming.keys();
+        while (keys.hasNext()) {
+            String id = keys.next();
+            changed |= mergeFavorite(entries, id, incoming.optJSONObject(id));
+        }
+        if (changed) writeFavorites(entries);
+        boolean visibleChanged = false;
+        keys = entries.keys();
+        while (keys.hasNext()) {
+            String id = keys.next();
+            if (!KonoPhotoFavoritePolicy.validId(id)) continue;
+            JSObject item = readMetadata(new File(directory, id + ".json"));
+            JSONObject favorite = entries.optJSONObject(id);
+            if (item == null || (!includeAll && !KonoCloudSyncManager.eligible(item)) || !validFavorite(favorite)) continue;
+            if (favoriteNewer(favorite, item)) {
+                visibleChanged |= item.optBoolean("favorite", false) != favorite.getBoolean("favorite");
+                copyFavorite(favorite, item);
+                writeAtomic(new File(directory, id + ".json"), item.toString(2).getBytes(StandardCharsets.UTF_8));
+                updateIndex(item);
+            }
+        }
+        return visibleChanged;
+    }
+
+    static boolean mergeFavorite(JSONObject entries, String id, JSONObject candidate) throws Exception {
+        if (!KonoPhotoFavoritePolicy.validId(id) || !validFavorite(candidate)) return false;
+        JSONObject previous = entries.optJSONObject(id);
+        if (previous != null && validFavorite(previous) && !favoriteNewer(candidate, previous)) return false;
+        entries.put(id, new JSONObject(candidate.toString()));
+        return true;
+    }
+
+    private JSONObject favoriteRecord(JSONObject item) throws Exception {
+        String owner = item.optString("favoriteDeviceId", "");
+        if (!KonoPhotoFavoritePolicy.validId(owner)) owner = item.optString("cloudDeviceId", "");
+        if (!KonoPhotoFavoritePolicy.validId(owner)) owner = KonoCloudSyncManager.favoriteDeviceId(context);
+        return new JSONObject().put("favorite", item.optBoolean("favorite", false))
+            .put("favoriteUpdatedAt", item.optLong("favoriteUpdatedAt", 0)).put("favoriteDeviceId", owner);
+    }
+
+    private static boolean validFavorite(JSONObject record) {
+        if (record == null || !(record.opt("favorite") instanceof Boolean)
+            || !(record.opt("favoriteUpdatedAt") instanceof Number)) return false;
+        Number revision = (Number) record.opt("favoriteUpdatedAt");
+        return revision.doubleValue() == revision.longValue()
+            && KonoPhotoFavoritePolicy.validRevision(revision.longValue(), record.optString("favoriteDeviceId", ""));
+    }
+
+    private static boolean favoriteNewer(JSONObject candidate, JSONObject previous) {
+        return KonoPhotoFavoritePolicy.newer(candidate.optLong("favoriteUpdatedAt"), candidate.optString("favoriteDeviceId", ""),
+            previous.optLong("favoriteUpdatedAt", 0), previous.optString("favoriteDeviceId", ""));
+    }
+
+    private static void copyFavorite(JSONObject from, JSObject to) throws Exception {
+        to.put("favorite", from.getBoolean("favorite")).put("favoriteUpdatedAt", from.getLong("favoriteUpdatedAt"))
+            .put("favoriteDeviceId", from.getString("favoriteDeviceId"));
+    }
+
+    private void writeFavorites(JSONObject entries) throws Exception {
+        writeAtomic(new File(context.getFilesDir(), "PhotoFavorites.json"), entries.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    synchronized boolean importCloudRecord(JSObject item) throws Exception {
+        return importSyncedRecord(item, false);
+    }
+
+    synchronized boolean importNearbyRecord(JSObject item) throws Exception {
+        return importSyncedRecord(item, true);
+    }
+
+    private boolean importSyncedRecord(JSObject item, boolean nearby) throws Exception {
+        String id = item.getString("id");
+        if ((!nearby && new File(new File(context.getFilesDir(), "CloudUploadQueue"), id + ".json").exists())
+            || new File(new File(context.getFilesDir(), "CloudDeletedPhotos"), id + ".json").exists()) return false;
+        JSObject previous = readMetadata(new File(directory, id + ".json"));
+        if (nearby && previous != null) {
+            if(previous.optBoolean("processing"))return false;
+            boolean stale=previous.optInt("syncHashVersion",0)>=2 ? !KonoNearbySync.newer(item, previous)
+                : previous.optLong("syncUpdatedAt",previous.optLong("createdAt"))>item.optLong("syncUpdatedAt",item.optLong("createdAt"));
+            if(stale)return false;
+        }
+        if (!nearby && previous != null && previous.optLong("syncUpdatedAt",previous.optLong("createdAt")) > item.optLong("syncUpdatedAt",item.optLong("createdAt"))) return false;
+        JSONObject favorites = favoriteSnapshot();
+        if (mergeFavorite(favorites, id, favoriteRecord(item))) writeFavorites(favorites);
+        JSONObject favorite = favorites.optJSONObject(id);
+        if (validFavorite(favorite)) copyFavorite(favorite, item);
+        writeAtomic(new File(directory, id + ".json"), item.toString(2).getBytes(StandardCharsets.UTF_8));
+        updateIndex(item);
+        if (nearby && itemWriteListener != null) itemWriteListener.onItemWritten(item);
+        if (previous != null) {
+            for (String key : new String[] {"fileUrl", "originalFileUrl", "thumbnailFileUrl", "transparentFileUrl"}) {
+                String old = previous.optString(key, "");
+                if (old.isBlank() || old.equals(item.optString("fileUrl")) || old.equals(item.optString("originalFileUrl")) || old.equals(item.optString("thumbnailFileUrl")) || old.equals(item.optString("transparentFileUrl"))) continue;
+                try { requireGalleryFile(old).delete(); } catch (Exception ignored) {}
+            }
+        }
+        return true;
     }
 
     synchronized void setItemWriteListener(ItemWriteListener listener) {
@@ -62,19 +227,32 @@ final class KonoGalleryStore {
     }
 
     private void notifyItemWritten(JSObject item) {
+        if (item != null) {
+            item.put("orderAt", item.optLong("orderAt", item.optLong("createdAt")));
+            item.put("syncUpdatedAt", System.currentTimeMillis());
+            try { writeAtomic(new File(directory, item.getString("id") + ".json"), item.toString(2).getBytes(StandardCharsets.UTF_8)); }
+            catch (Exception error) { throw new IllegalStateException("Unable to preserve sync revision", error); }
+        }
         if (itemWriteListener != null && item != null) itemWriteListener.onItemWritten(item);
     }
 
     synchronized JSObject write(byte[] processed, byte[] original, String filename, String cameraName, JSObject extras) throws Exception {
+        return write(processed, original, filename, cameraName, extras, null);
+    }
+
+    synchronized JSObject write(byte[] processed, byte[] original, String filename, String cameraName, JSObject extras, byte[] transparent) throws Exception {
         String id = UUID.randomUUID().toString().toUpperCase(Locale.ROOT);
         String safeFilename = sanitizeFilename(filename, "kono-cam.jpg");
         String extension = extensionFor(safeFilename, processed);
         if (!safeFilename.toLowerCase(Locale.ROOT).endsWith(extension)) {
             safeFilename += extension;
         }
-        long createdAt = System.currentTimeMillis();
+        long createdAt = extras != null && extras.optLong("capturedAt") > 0 ? extras.optLong("capturedAt")
+            : photoDate(original == null ? processed : original, System.currentTimeMillis());
         File processedFile = new File(directory, id + "-" + safeFilename);
-        File originalFile = original == null ? processedFile : new File(directory, id + "-original-" + safeFilename);
+        String originalFilename = original != null && extensionFor(null,original).equals(".png")
+            ? safeFilename.replaceFirst("\\.[^.]+$", "")+".png" : safeFilename;
+        File originalFile = original == null ? processedFile : new File(directory, id + "-original-" + originalFilename);
         File thumbnailFile = new File(directory, id + "-thumb.jpg");
         File metadataFile = new File(directory, id + ".json");
 
@@ -84,6 +262,10 @@ final class KonoGalleryStore {
         }
 
         String mediaType = inferMediaType(safeFilename, processed);
+        if ("photo".equals(mediaType)) {
+            writePhotoDate(processedFile, createdAt);
+            if (!originalFile.equals(processedFile)) writePhotoDate(originalFile, createdAt);
+        }
         byte[] thumbnail = makeThumbnail(processedFile, processed, mediaType);
         if (thumbnail != null) {
             writeAtomic(thumbnailFile, thumbnail);
@@ -98,14 +280,22 @@ final class KonoGalleryStore {
             .put("thumbnailFileUrl", Uri.fromFile(thumbnail == null ? processedFile : thumbnailFile).toString())
             .put("cameraName", cameraName == null || cameraName.isBlank() ? "camera" : cameraName)
             .put("createdAt", createdAt)
+            .put("capturedAt", createdAt)
+            .put("orderAt", createdAt)
             .put("width", dimensions[0] > 0 ? dimensions[0] : JSONObject.NULL)
             .put("height", dimensions[1] > 0 ? dimensions[1] : JSONObject.NULL)
             .put("fileBacked", true)
             .put("thumbnailBacked", thumbnail != null)
-            .put("processing", false)
+            .put("processing", extras!=null && extras.optBoolean("processing",false))
             .put("source", "native-android")
             .put("mediaType", mediaType);
         copyExtras(extras, item);
+        if (transparent != null) {
+            File png = new File(directory, id + "-transparent.png");
+            writeAtomic(png, transparent);
+            writePhotoDate(png, createdAt);
+            item.put("transparentFileUrl", Uri.fromFile(png).toString());
+        }
         writeAtomic(metadataFile, item.toString(2).getBytes(StandardCharsets.UTF_8));
         metadataFile.setLastModified(createdAt);
         updateIndex(item);
@@ -123,7 +313,8 @@ final class KonoGalleryStore {
         String safeFilename = sanitizeFilename(filename, "kono-video.mp4");
         String extension = extensionFor(safeFilename, null);
         if (!safeFilename.toLowerCase(Locale.ROOT).endsWith(extension)) safeFilename += extension;
-        long createdAt = System.currentTimeMillis();
+        long createdAt = extras != null && extras.optLong("capturedAt") > 0 ? extras.optLong("capturedAt")
+            : photoDate(originalSource == null ? source : originalSource, System.currentTimeMillis());
         File processedFile = new File(directory, id + "-" + safeFilename);
         File originalFile = originalSource == null
             ? processedFile
@@ -134,6 +325,10 @@ final class KonoGalleryStore {
         if (originalSource != null) writeAtomic(originalFile, originalSource);
 
         String mediaType = inferMediaType(safeFilename, null);
+        if ("photo".equals(mediaType)) {
+            writePhotoDate(processedFile, createdAt);
+            if (!originalFile.equals(processedFile)) writePhotoDate(originalFile, createdAt);
+        }
         byte[] thumbnail = makeThumbnail(processedFile, null, mediaType);
         if (thumbnail != null) writeAtomic(thumbnailFile, thumbnail);
         int[] dimensions = mediaDimensions(processedFile, null, mediaType);
@@ -152,6 +347,7 @@ final class KonoGalleryStore {
             .put("processing", false)
             .put("source", "native-android")
             .put("mediaType", mediaType);
+        item.put("capturedAt", createdAt).put("orderAt", createdAt);
         copyExtras(extras, item);
         writeAtomic(metadataFile, item.toString(2).getBytes(StandardCharsets.UTF_8));
         metadataFile.setLastModified(createdAt);
@@ -161,6 +357,10 @@ final class KonoGalleryStore {
     }
 
     synchronized JSObject replace(String fileUrl, String originalFileUrl, byte[] processed, String filename, String cameraName, JSObject extras) throws Exception {
+        return replace(fileUrl, originalFileUrl, processed, filename, cameraName, extras, null);
+    }
+
+    synchronized JSObject replace(String fileUrl, String originalFileUrl, byte[] processed, String filename, String cameraName, JSObject extras, byte[] transparent) throws Exception {
         File processedFile = requireGalleryFile(fileUrl);
         File originalFile = originalFileUrl == null ? processedFile : requireGalleryFile(originalFileUrl);
         String id = findId(processedFile);
@@ -171,6 +371,7 @@ final class KonoGalleryStore {
         File thumbnailFile = new File(directory, id + "-thumb.jpg");
 
         writeAtomic(processedFile, processed);
+        writePhotoDate(processedFile, previous == null ? createdAt : previous.optLong("capturedAt", createdAt));
         byte[] thumbnail = makeThumbnail(processedFile, processed, "photo");
         if (thumbnail != null) {
             writeAtomic(thumbnailFile, thumbnail);
@@ -195,6 +396,15 @@ final class KonoGalleryStore {
             copyExtras(previous, item);
         }
         copyExtras(extras, item);
+        File png = new File(directory, id + "-transparent.png");
+        item.remove("transparentFileUrl");
+        if (transparent != null) {
+            writeAtomic(png, transparent);
+            writePhotoDate(png, previous == null ? createdAt : previous.optLong("capturedAt", createdAt));
+            item.put("transparentFileUrl", Uri.fromFile(png).toString());
+        } else if (png.exists() && !png.delete()) {
+            throw new IOException("Unable to remove old transparent companion");
+        }
         writeAtomic(metadataFile, item.toString(2).getBytes(StandardCharsets.UTF_8));
         metadataFile.setLastModified(createdAt);
         updateIndex(item);
@@ -309,6 +519,14 @@ final class KonoGalleryStore {
     synchronized boolean delete(String fileUrl) throws Exception {
         File requested = requireGalleryFile(fileUrl);
         String id = findId(requested);
+        JSObject existing = readMetadata(new File(directory, id + ".json"));
+        if (existing != null) {
+            JSONObject marker = new JSONObject().put("id", id).put("createdAt", existing.optLong("createdAt"))
+                .put("deletedAt", System.currentTimeMillis());
+            File deletedDirectory = new File(context.getFilesDir(), "CloudDeletedPhotos");
+            if (!deletedDirectory.isDirectory() && !deletedDirectory.mkdirs()) throw new IOException("Unable to save photo deletion");
+            writeAtomic(new File(deletedDirectory, id + ".json"), marker.toString().getBytes(StandardCharsets.UTF_8));
+        }
         boolean found = false;
         File[] related = directory.listFiles((dir, name) -> name.equals(id + ".json") || name.startsWith(id + "-"));
         if (related != null) {
@@ -323,14 +541,25 @@ final class KonoGalleryStore {
             itemIndex.removeIf(item -> id.equals(item.optString("id", "")));
             indexedDirectoryModified = directory.lastModified();
         }
+        if(found)changed();
         return found;
     }
 
+    synchronized String transparentCompanionUrl(String fileUrl) throws Exception {
+        File developed = requireGalleryFile(fileUrl);
+        JSObject item = readMetadata(new File(directory, findId(developed) + ".json"));
+        return item == null ? "" : item.optString("transparentFileUrl", "");
+    }
+
     boolean exportToPhotos(byte[] data, String filename) throws Exception {
+        return exportToPhotos(data, filename, photoDate(data, System.currentTimeMillis()));
+    }
+
+    boolean exportToPhotos(byte[] data, String filename, long capturedAt) throws Exception {
         String safeFilename = sanitizeFilename(filename, "kono-cam-" + System.currentTimeMillis() + extensionFor(filename, data));
         String mime = mimeFor(safeFilename, data);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            return exportModern(data, safeFilename, mime);
+            return exportModern(data, safeFilename, mime, capturedAt);
         }
         File pictures = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES);
         File album = new File(pictures, ALBUM_NAME);
@@ -339,6 +568,7 @@ final class KonoGalleryStore {
         }
         File output = uniqueFile(album, safeFilename);
         writeAtomic(output, data);
+        if (mime.equals("image/jpeg") || mime.equals("image/png")) writePhotoDate(output, capturedAt);
         MediaScannerConnection.scanFile(context, new String[] { output.getAbsolutePath() }, new String[] { mime }, null);
         return true;
     }
@@ -376,7 +606,7 @@ final class KonoGalleryStore {
         return file;
     }
 
-    private boolean exportModern(byte[] data, String filename, String mime) throws Exception {
+    private boolean exportModern(byte[] data, String filename, String mime, long capturedAt) throws Exception {
         ContentResolver resolver = context.getContentResolver();
         boolean video = mime.startsWith("video/");
         Uri collection = video ? MediaStore.Video.Media.EXTERNAL_CONTENT_URI : MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
@@ -385,6 +615,8 @@ final class KonoGalleryStore {
         values.put(MediaStore.MediaColumns.MIME_TYPE, mime);
         values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + File.separator + ALBUM_NAME);
         values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+        boolean photo = mime.equals("image/jpeg") || mime.equals("image/png");
+        if (photo) values.put(MediaStore.Images.ImageColumns.DATE_TAKEN, capturedAt);
         Uri uri = resolver.insert(collection, values);
         if (uri == null) throw new IOException("MediaStore refused the photo");
         try {
@@ -392,7 +624,9 @@ final class KonoGalleryStore {
                 if (stream == null) throw new IOException("Unable to open MediaStore output");
                 stream.write(data);
             }
+            if (photo) writePhotoDate(uri, capturedAt);
             ContentValues complete = new ContentValues();
+            if (photo) complete.put(MediaStore.Images.ImageColumns.DATE_TAKEN, capturedAt);
             complete.put(MediaStore.MediaColumns.IS_PENDING, 0);
             resolver.update(uri, complete, null, null);
             return true;
@@ -402,7 +636,95 @@ final class KonoGalleryStore {
         }
     }
 
+    synchronized void exportSyncedFileToPhotos(File source, String filename, long createdAt, boolean createIfMissing) throws Exception {
+        if (createdAt <= 0) throw new IOException("Missing synced photo date");
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            String relativePath = Environment.DIRECTORY_PICTURES + File.separator + ALBUM_NAME + File.separator;
+            try (android.database.Cursor cursor = context.getContentResolver().query(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                    new String[] { MediaStore.Images.Media._ID },
+                    MediaStore.MediaColumns.DISPLAY_NAME + "=? AND " + MediaStore.MediaColumns.RELATIVE_PATH + "=? AND " + MediaStore.MediaColumns.IS_PENDING + "=0",
+                    new String[] { filename, relativePath }, null)) {
+                if (cursor != null && cursor.moveToFirst()) {
+                    Uri uri = android.content.ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cursor.getLong(0));
+                    writePhotoDate(uri, createdAt);
+                    ContentValues values = new ContentValues();
+                    values.put(MediaStore.Images.ImageColumns.DATE_TAKEN, createdAt);
+                    context.getContentResolver().update(uri, values, null, null);
+                    return;
+                }
+            }
+            if (createIfMissing) exportModern(source, filename, "image/jpeg", createdAt);
+            return;
+        }
+        File album = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), ALBUM_NAME);
+        if (!album.exists() && !createIfMissing) return;
+        if (!album.exists() && !album.mkdirs()) throw new IOException("Unable to create KONO CAM album");
+        File output = new File(album, sanitizeFilename(filename, "kono-sync.jpg"));
+        if (!output.isFile()) {
+            if (!createIfMissing) return;
+            writeAtomic(output, source);
+        }
+        ExifInterface exif = new ExifInterface(output);
+        writePhotoDate(exif, createdAt);
+        output.setLastModified(createdAt);
+        MediaScannerConnection.scanFile(context, new String[] {output.getAbsolutePath()}, new String[] {"image/jpeg"}, null);
+    }
+
     private boolean exportModern(File source, String filename, String mime) throws Exception {
+        return exportModern(source, filename, mime, photoDate(source, 0));
+    }
+
+    static long photoDate(byte[] data, long fallback) {
+        if (data == null) return fallback;
+        try (java.io.ByteArrayInputStream input = new java.io.ByteArrayInputStream(data)) {
+            Long date = new ExifInterface(input).getDateTimeOriginal();
+            return date != null && date > 0 ? date : fallback;
+        } catch (Exception unavailable) { return fallback; }
+    }
+
+    static long photoDate(File file, long fallback) {
+        try {
+            Long date = new ExifInterface(file).getDateTimeOriginal();
+            return date != null && date > 0 ? date : fallback;
+        } catch (Exception unavailable) { return fallback; }
+    }
+
+    static void writePhotoDate(File file, long capturedAt) throws IOException {
+        // RAW files retain their camera metadata; EXIF rewriting supports JPEG and PNG.
+        byte[] header = new byte[8];
+        try (FileInputStream input = new FileInputStream(file)) {
+            int count = input.read(header);
+            boolean jpeg = count >= 2 && (header[0] & 255) == 255 && (header[1] & 255) == 216;
+            boolean png = count == 8 && header[0] == (byte)137 && header[1] == 80 && header[2] == 78 && header[3] == 71;
+            if (!jpeg && !png) return;
+        }
+        writePhotoDate(new ExifInterface(file), capturedAt);
+    }
+
+    private void writePhotoDate(Uri uri, long createdAt) throws Exception {
+        try (ParcelFileDescriptor descriptor = context.getContentResolver().openFileDescriptor(uri, "rw")) {
+            if (descriptor == null) throw new IOException("Unable to update photo date");
+            writePhotoDate(new ExifInterface(descriptor.getFileDescriptor()), createdAt);
+        }
+    }
+
+    private static void writePhotoDate(ExifInterface exif, long createdAt) throws IOException {
+        String date = DateTimeFormatter.ofPattern("yyyy:MM:dd HH:mm:ss", Locale.US)
+            .format(Instant.ofEpochMilli(createdAt).atOffset(ZoneOffset.UTC));
+        exif.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, date);
+        exif.setAttribute(ExifInterface.TAG_DATETIME_DIGITIZED, date);
+        exif.setAttribute(ExifInterface.TAG_DATETIME, date);
+        exif.setAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL, "+00:00");
+        exif.setAttribute(ExifInterface.TAG_OFFSET_TIME_DIGITIZED, "+00:00");
+        exif.setAttribute(ExifInterface.TAG_OFFSET_TIME, "+00:00");
+        exif.setAttribute(ExifInterface.TAG_SUBSEC_TIME_ORIGINAL, String.format(Locale.US, "%03d", createdAt % 1000));
+        exif.setAttribute(ExifInterface.TAG_SUBSEC_TIME_DIGITIZED, String.format(Locale.US, "%03d", createdAt % 1000));
+        exif.setAttribute(ExifInterface.TAG_SUBSEC_TIME, String.format(Locale.US, "%03d", createdAt % 1000));
+        exif.saveAttributes();
+    }
+
+    private boolean exportModern(File source, String filename, String mime, long createdAt) throws Exception {
         ContentResolver resolver = context.getContentResolver();
         Uri collection = mime.startsWith("video/") ? MediaStore.Video.Media.EXTERNAL_CONTENT_URI : MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
         ContentValues values = new ContentValues();
@@ -410,6 +732,7 @@ final class KonoGalleryStore {
         values.put(MediaStore.MediaColumns.MIME_TYPE, mime);
         values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + File.separator + ALBUM_NAME);
         values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+        if (createdAt > 0) values.put(MediaStore.Images.ImageColumns.DATE_TAKEN, createdAt);
         Uri uri = resolver.insert(collection, values);
         if (uri == null) throw new IOException("MediaStore refused the media file");
         try {
@@ -417,7 +740,9 @@ final class KonoGalleryStore {
                 if (output == null) throw new IOException("Unable to open MediaStore output");
                 copy(input, output);
             }
+            if (createdAt > 0) writePhotoDate(uri, createdAt);
             ContentValues complete = new ContentValues();
+            if (createdAt > 0) complete.put(MediaStore.Images.ImageColumns.DATE_TAKEN, createdAt);
             complete.put(MediaStore.MediaColumns.IS_PENDING, 0);
             resolver.update(uri, complete, null, null);
             return true;
@@ -532,7 +857,7 @@ final class KonoGalleryStore {
                 nextIndex.add(item);
             }
         }
-        nextIndex.sort(Comparator.comparingLong((JSObject item) -> item.optLong("createdAt", 0)).reversed());
+        nextIndex.sort(galleryOrder());
         itemIndex = nextIndex;
         indexedDirectoryModified = directoryModified;
     }
@@ -542,11 +867,12 @@ final class KonoGalleryStore {
     }
 
     private void updateIndex(JSObject item) {
+        changed();
         if (itemIndex == null || item == null) return;
         String id = item.optString("id", "");
         itemIndex.removeIf(existing -> id.equals(existing.optString("id", "")));
         itemIndex.add(item);
-        itemIndex.sort(Comparator.comparingLong((JSObject value) -> value.optLong("createdAt", 0)).reversed());
+        itemIndex.sort(galleryOrder());
         indexedDirectoryModified = directory.lastModified();
     }
 
@@ -556,6 +882,11 @@ final class KonoGalleryStore {
         } catch (Exception ignored) {
             return null;
         }
+    }
+
+    private static Comparator<JSObject> galleryOrder() {
+        return Comparator.comparingLong((JSObject item) -> item.optLong("capturedAt", item.optLong("orderAt", item.optLong("createdAt", 0)))).reversed()
+            .thenComparing(item -> item.optString("id", ""));
     }
 
     private String findId(File file) {
@@ -585,6 +916,7 @@ final class KonoGalleryStore {
 
     private static String extensionFor(String filename, byte[] data) {
         String lower = filename == null ? "" : filename.toLowerCase(Locale.ROOT);
+        if(lower.endsWith(".png") || (data!=null && data.length>=8 && (data[0]&255)==137 && data[1]==80 && data[2]==78 && data[3]==71))return ".png";
         if (lower.endsWith(".mp4") || lower.endsWith(".mov") || lower.endsWith(".m4v")) return ".mp4";
         if (lower.endsWith(".gif") || startsWith(data, "GIF8")) return ".gif";
         return ".jpg";
@@ -594,6 +926,7 @@ final class KonoGalleryStore {
         return switch (extensionFor(filename, data)) {
             case ".mp4" -> "video/mp4";
             case ".gif" -> "image/gif";
+            case ".png" -> "image/png";
             default -> "image/jpeg";
         };
     }

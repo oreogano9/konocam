@@ -11,6 +11,23 @@ final class KonoLevelGuide {
     private float filteredX;
     private float filteredY;
     private float filteredZ;
+    private boolean visualValid;
+    private boolean red;
+    private boolean enteredRed;
+    private boolean bubbleMode;
+    private double bubbleX;
+    private double bubbleY;
+
+    boolean bubbleMode() { return bubbleMode; }
+    double bubbleX() { return bubbleX; }
+    double bubbleY() { return bubbleY; }
+
+    boolean visualValid() { return visualValid; }
+    boolean isRed() { return red; }
+    boolean enteredRed() { return enteredRed; }
+    double angleDegrees() { return Math.toDegrees(Math.atan2(-filteredX, filteredY)); }
+    double orientationDegrees() { return Math.rint(angleDegrees() / 90.0) * 90.0; }
+    double tiltDegrees() { return angleDegrees() - orientationDegrees(); }
 
     long update(float x, float y, float z) {
         if (!initialized) {
@@ -33,6 +50,24 @@ final class KonoLevelGuide {
             ? 1
             : Math.min(Math.abs(filteredX), Math.abs(filteredY)) / screenGravity;
 
+        boolean wasBubble = bubbleMode;
+        // Enter within 35 degrees of the camera axis; leave beyond 40 degrees.
+        bubbleMode = totalGravity >= 0.01 && screenGravityRatio <= Math.sin(Math.toRadians(bubbleMode ? 40 : 35));
+        visualValid = totalGravity >= 0.01;
+        boolean wasRed = red && wasBubble == bubbleMode;
+        double axisError = Math.toDegrees(Math.asin(Math.min(1, screenGravityRatio)));
+        red = visualValid && (bubbleMode
+            ? axisError <= (wasRed ? 3.0 : 2.0)
+            : Math.abs(tiltDegrees()) <= (wasRed ? 2.0 : 1.0));
+        // Android sensor Y points up the screen. Camera-down targets -gravity;
+        // camera-up targets +gravity, so the dot reverses direction across Z.
+        double direction = filteredZ >= 0 ? -1 : 1;
+        double denominator = Math.max(0.01, totalGravity * Math.sin(Math.toRadians(35)));
+        bubbleX = direction * filteredX / denominator;
+        bubbleY = -direction * filteredY / denominator;
+        double offset = Math.hypot(bubbleX, bubbleY);
+        if (offset > 1) { bubbleX /= offset; bubbleY /= offset; }
+        enteredRed = red && !wasRed;
         if (screenGravityRatio < MIN_SCREEN_GRAVITY_RATIO || horizonRatio > ACTIVE_RATIO) return -1;
 
         double proximity = 1.0 - (horizonRatio / ACTIVE_RATIO);
@@ -42,5 +77,10 @@ final class KonoLevelGuide {
 
     void reset() {
         initialized = false;
+        red = false;
+        enteredRed = false;
+        visualValid = false;
+        bubbleMode = false;
+        bubbleX = bubbleY = 0;
     }
 }

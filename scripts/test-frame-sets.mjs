@@ -1,0 +1,33 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {buildFrameSetCatalog, withOverlayChoice} from '../web/overlayCatalog.js';
+import {readFrameFavorites} from '../web/overlayBrowser.js';
+const cameras = JSON.parse(fs.readFileSync(new URL('../web/nomo-cameras/cameras.json',import.meta.url)));
+const sets = buildFrameSetCatalog(cameras);
+const base = cameras.find(camera => camera.id === 46);
+const unchanged = JSON.stringify(cameras);
+for (const [id,count] of [[48,4],[51,6]]) {
+  const entries = sets.filter(set => set.sourceCamera === `camera-${id}`);
+  assert.equal(entries.length,1);
+  assert.equal(entries[0].paths.length,count);
+  const recipe = withOverlayChoice(base,entries[0]);
+  assert.equal(recipe.overlayAssets[entries[0].role].length,count);
+  assert.equal(recipe.overlayAssets.dust.length,3);
+  assert.equal(recipe.overlaySetEffects.dust.enabled,true);
+  assert.equal(recipe.randomizedOverlaySet,true);
+  assert.equal(recipe.name,base.name,'Preserve selected color camera');
+  const selected = new Set(Array.from({length:120},(_,seed)=>recipe.overlayAssets[entries[0].role][seed%count]));
+  assert.equal(selected.size,count,'All frame variants remain reachable');
+  const favorite = readFrameFavorites({getItem:()=>JSON.stringify([entries[0].variantIds.at(-1)])},sets);
+  assert.deepEqual([...favorite],[entries[0].id],'Migrate older variant favorites');
+}
+const insA = sets.find(set => set.sourceCamera === 'camera-42');
+const recipe = withOverlayChoice(base,insA);
+assert.equal(recipe.overlayAssets.water.length,3);
+assert.equal(recipe.overlayAssets.vignette.length,1);
+assert(recipe.filters.some(effect=>effect.type==='Water' && effect.params.name==='water020|water030|water040'));
+assert.equal(recipe.overlaySetEffects.vignette.value,7);
+assert.equal(JSON.stringify(cameras),unchanged,'Source camera data remains untouched');
+assert.equal(sets.find(set=>set.sourceCamera==='camera-22').universalReady,false);
+assert(sets.every(set=>set.paths.length && set.variantIds.length === set.paths.length));
+console.log(`Frame-set selection tests passed (${sets.length} picker entries).`);
