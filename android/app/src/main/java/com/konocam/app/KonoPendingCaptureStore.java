@@ -132,6 +132,14 @@ final class KonoPendingCaptureStore {
         if (capture == null) return;
         capture.metadataFile.delete();
         capture.rawFile.delete();
+        KonoRawDeveloper.discard(capture.rawFile);
+    }
+
+    /** Journalled shots waiting for recovery (held speed-shooting shots, or ones left by an earlier run). */
+    synchronized int recoverableCount() {
+        int count = 0;
+        for (String name : recoveryFiles) if (new File(directory, name).isFile()) count++;
+        return count;
     }
 
     synchronized void queueRecovery(PendingCapture capture) {

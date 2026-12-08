@@ -18,4 +18,9 @@ public class KonoSharedGalleryPolicyTest {
         assertFalse(KonoSharedGalleryPolicy.eligible(start, "video"));
         assertFalse(KonoSharedGalleryPolicy.eligible(start, null));
     }
+    @Test public void onlyFavoritesUploadForNow() {
+        assertTrue(KonoSharedGalleryPolicy.FAVORITES_ONLY);
+        assertTrue(KonoSharedGalleryPolicy.uploadAllowed(true));
+        assertFalse(KonoSharedGalleryPolicy.uploadAllowed(false));
+    }
 }

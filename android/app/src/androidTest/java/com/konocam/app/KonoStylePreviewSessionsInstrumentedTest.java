@@ -82,11 +82,10 @@ public class KonoStylePreviewSessionsInstrumentedTest {
     @Test public void packagedPortraitArtworkOverridesLandscapePhotoAndRegionFallback() throws Exception {
         KonoImageProcessor processor = new KonoImageProcessor(context());
         JSObject filter = frame("900|20|20|600|20|20");
+        // A non-INS70 frame effect uses a packaged portrait asset solely to verify bounds, without its special expansion.
+        // (getJSObject returns a copy, so the assets are set directly rather than edited afterwards.)
         filter.put("overlayAssets", new JSObject().put("frame", new JSONArray()
-            .put("assets/46/res/Skin46/Common/film-for-photo.webp")));
-        // A non-INS70 frame effect uses the same asset solely to verify bounds, without its special expansion.
-        filter.getJSObject("overlayAssets").put("frame", new JSONArray()
-            .put("assets/46/res/Skin46/Common/exterior-coverage.png"));
+            .put("assets/46/res/Skin46/Common/exterior-coverage.png")));
         JSObject result = processor.framePreviewPayload(new JSObject().put("width", 1800).put("height", 1200), filter, 1024);
         assertTrue(result.optInt("height") > result.optInt("width"));
         assertEquals(1024, result.optInt("height"));

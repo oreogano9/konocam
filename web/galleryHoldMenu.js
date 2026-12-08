@@ -5,13 +5,20 @@ const ICONS = {
   styles:'M4 4h16v16H4ZM4 16l5-5 4 4 3-3 4 4M15 8h.01',
   select:'M4 4h16v16H4Zm3 8 3 3 7-7',
   frames:'M3 3h18v18H3ZM7 7h10v10H7Z',
+  lightroom:'M4 20h7M4 20V4m10 16v-8m0 3c0-2 2-3 5-3',
+  delete:'M6 6l12 12M18 6 6 18',
+  qr:'M4 4h6v6H4ZM14 4h6v6h-6ZM4 14h6v6H4ZM14 14h2.5v2.5H14ZM17.5 17.5H20V20h-2.5ZM14 20h2.5M20 14v2.5',
 };
+const LABELS={styles:'Preview styles',frames:'Add, change or remove frame',lightroom:'Develop with Lightroom Effects',select:'Select photo',qr:'Share with a QR code',delete:'Delete photo'};
+const isLeft=action=>action==='favorite'||action==='lightroom';
 
-export function galleryHoldActions(item, canPreview) {
-  return ['favorite', ...(canPreview(item) ? ['styles','frames'] : []), 'select'];
+export function galleryHoldActions(item, canPreview, canDevelopLightroom=()=>false) {
+  const preview=canPreview(item);
+  return ['favorite', ...(preview && canDevelopLightroom(item) ? ['lightroom'] : []),
+    ...(preview ? ['styles','frames'] : []), 'select', ...(preview ? ['qr'] : []), 'delete'];
 }
 
-export function createGalleryHoldMenu({onAction, onHaptic=()=>{}, canPreview=()=>true}) {
+export function createGalleryHoldMenu({onAction, onHaptic=()=>{}, canPreview=()=>true, canDevelopLightroom}) {
   let current=null;
   function cancel() {
     const previous=current;current=null;
@@ -29,18 +36,20 @@ export function createGalleryHoldMenu({onAction, onHaptic=()=>{}, canPreview=()=
     root.setAttribute('role','group');root.setAttribute('aria-label','Photo actions');
     const position=cameraRatingPopupPosition(x,y,innerWidth,innerHeight);
     const buttons=[];
-    const actions=galleryHoldActions(item,canPreview);
+    const actions=galleryHoldActions(item,canPreview,canDevelopLightroom);
+    const left=actions.filter(isLeft), right=actions.filter(action=>!isLeft(action));
     for(const action of actions) {
       const button=document.createElement('button');button.type='button';button.dataset.action=action;
-      button.setAttribute('aria-label',action==='favorite'?(item.favorite?'Remove favorite':'Favorite photo'):action==='styles'?'Preview styles':action==='frames'?'Add, change or remove frame':'Select photo');
+      button.setAttribute('aria-label',action==='favorite'?(item.favorite?'Remove favorite':'Favorite photo'):LABELS[action]);
+      if(action==='lightroom')button.title=LABELS[action];
       button.innerHTML=`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[action]}"/></svg>`;
       button.classList.toggle('is-favorite',action==='favorite' && Boolean(item.favorite));
-      button.style.left=`${action==='favorite'?position.pillX:position.imageX}px`;
-      const right=actions.filter(value=>value!=='favorite');
-      const rightHeight=(right.length-1)*64+56;
-      const rightTop=Math.max(8,Math.min(innerHeight-rightHeight-8,y-rightHeight/2));
-      const top=action==='favorite'?Math.max(8,Math.min(innerHeight-56,y-24)):
-        rightTop+right.indexOf(action)*64;
+      button.classList.toggle('is-delete',action==='delete');
+      const onLeft=isLeft(action), column=onLeft?left:right;
+      button.style.left=`${onLeft?position.pillX:position.imageX}px`;
+      const spacing=Math.min(64,(innerHeight-16-56)/Math.max(1,column.length-1));
+      const height=(column.length-1)*spacing+56;
+      const top=Math.max(8,Math.min(innerHeight-height-8,onLeft?y-24:y-height/2))+column.indexOf(action)*spacing;
       button.style.top=`${top}px`;
       button.addEventListener('click',()=>choose(action));root.append(button);buttons.push(button);
     }

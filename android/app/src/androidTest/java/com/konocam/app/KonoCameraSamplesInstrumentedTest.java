@@ -61,4 +61,21 @@ public class KonoCameraSamplesInstrumentedTest {
         descriptor.put("mainSHA256", hash).put("mainSize", KonoCameraSamples.IMAGE_LIMIT + 1);
         assertThrows(Exception.class, () -> KonoCameraSamples.validateDescriptor(descriptor, key, hash));
     }
+
+    @Test public void favoritePreviewNeverEntersTheCloudQueue() throws Exception {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        KonoCameraSamples cache = new KonoCameraSamples(context);
+        String key = KonoCameraSamples.hash(("private-favorite-" + System.nanoTime()).getBytes(StandardCharsets.UTF_8));
+        String source = "c".repeat(64);
+        File root = new File(context.getFilesDir(), KonoCameraSamples.DIRECTORY);
+        File descriptor = KonoCameraSamples.scoped(root, "descriptors/" + key + ".json");
+        try {
+            cache.put(key, new byte[]{9, 8, 7}, null, source, true);
+            assertTrue(KonoCameraSamples.readDescriptor(root, key).getBoolean("localOnly"));
+            assertFalse(KonoCameraSamples.scoped(root, "pending/" + key + ".json").exists());
+            assertFalse(KonoCloudSyncManager.syncCameraSample(context, key, source, root).getBool("synced"));
+        } finally {
+            Files.deleteIfExists(descriptor.toPath());
+        }
+    }
 }

@@ -38,12 +38,52 @@ assert.match(css,/#mobileGallery #galleryCloudSyncProgress \{\s*position:static/
 assert.match(read('web/index.html'),/class="mobile-gallery__title"[^]*?<h1>Gallery<\/h1>[^]*?id="galleryCloudSyncProgress"[^]*?<\/div>/,'Progress belongs under the title');
 assert.match(cameraCss,/transform: translate\(-50%, -50%\);/);
 assert.doesNotMatch(cameraCss,/\.camera-browser__card-content[^}]*rotate\(/);
-assert.match(cameraCss,/\.camera-browser__photo[^}]*rotate\(90deg\)/);
-assert.match(cameraCss,/\.camera-browser__frame[^}]*rotate\(90deg\)/);
+assert.match(cameraCss,/\.camera-browser__photo[^}]*rotate\(var\(--camera-photo-angle,0deg\)\)/);
+assert.match(cameraCss,/\.camera-browser__frame[^}]*rotate\(var\(--camera-photo-angle,0deg\)\)/);
 assert.match(read('web/cameraBrowser.js'),/dialog.append\(grid, empty, status, returnEdge\)/);
 assert.match(css,/width:min\(100vw,100dvh\);height:var\(--gallery-header-height\)/);
 const normalizer=read('android/app/src/main/java/com/konocam/app/KonoImageNormalizer.java');
 assert.match(normalizer,/if \(!fixedCanvas &&/);
 assert.match(normalizer,/singleUseLab, false\)/,'Normal captures keep existing orientation behavior');
 assert.match(read('android/app/src/main/java/com/konocam/app/KonoImageProcessor.java'),/filter.put\("previewFixedFrameCanvas", true\)/);
-console.log('UI cleanup passed: picker teardown, fixed portrait-sized chrome, permanently clockwise previews, header removal and frame geometry.');
+const imageEvents = new Map(), viewerEvents = new Map();
+const classes = new Set(), attributes = new Map();
+const galleryViewerImage = {
+  src:'photo.jpg', naturalWidth:2400,
+  addEventListener:(name,fn)=>imageEvents.set(name,fn),
+  setAttribute:(name,value)=>attributes.set(name,value),
+  click:()=>imageEvents.get('click')({stopPropagation(){}}),
+};
+const galleryViewer = {
+  classList:{contains:name=>classes.has(name),toggle:(name,enabled)=>enabled?classes.add(name):classes.delete(name)},
+  style:{setProperty:(key,value)=>attributes.set(key,value)},
+  addEventListener:(name,fn)=>viewerEvents.set(name,fn),
+};
+const imageHandlers = app.slice(app.indexOf('galleryViewerImage.addEventListener("click"'),app.indexOf('galleryViewer.querySelector(".gallery-viewer__actions")'));
+const body = {dataset:{viewfinderTurn:'90'}};
+const locks = [];
+const stateForViewer = {galleryPhotoOnly:false};
+const photoView = vm.createContext({galleryZoom:null,galleryViewer,galleryViewerImage,state:stateForViewer,
+  document:{body},syncGalleryOrientation:()=>locks.push(stateForViewer.galleryPhotoOnly)});
+vm.runInContext(app.match(/function setGalleryPhotoOnly\([^]*?\n}/)[0]+imageHandlers,photoView);
+photoView.closeGalleryItem = ()=>photoView.setGalleryPhotoOnly(false);
+galleryViewerImage.click();
+assert.equal(classes.has('is-photo-only'),true);
+assert.equal(attributes.get('aria-pressed'),'true');
+body.dataset.viewfinderTurn = '270';
+photoView.setGalleryPhotoOnly(true);
+assert.equal(attributes.get('--photo-only-turn'),'90deg','Sensor changes and retries do not flip an open photo');
+galleryViewerImage.click();
+assert.equal(classes.has('is-photo-only'),false);
+imageEvents.get('keydown')({key:'Enter',preventDefault(){}});
+assert.equal(classes.has('is-photo-only'),true);
+assert.equal(attributes.get('--photo-only-turn'),'-90deg','A new photo-only entry takes the current angle');
+viewerEvents.get('keydown')({key:'Escape',preventDefault(){}});
+assert.equal(classes.has('is-photo-only'),false);
+assert.equal(galleryViewerImage.src,'photo.jpg','Changing viewer mode never reloads the image');
+assert.deepEqual(locks,[true,false,true,false]);
+assert.match(app,/openGalleryItem\(item, \{photoOnly: true\}\).catch/,'Gallery tiles open photo-only first');
+assert.match(app,/setGalleryPhotoOnly\(photoOnly && !isGalleryVideoItem\(item\)\)/,'Video and direct edit shortcuts keep their controls');
+assert.match(css,/\.gallery-viewer\.is-photo-only :is\(\.gallery-viewer__dock, \.gallery-delete-button\) \{\s*display: none;/);
+assert.match(css,/@media \(orientation: portrait\) \{\s*\.gallery-viewer\.is-photo-only img\.is-landscape \{[^}]*width: 100dvh;\s*height: 100dvw;[^}]*rotate\(var\(--photo-only-turn, 90deg\)\)/);
+console.log('UI cleanup passed: picker teardown, fixed portrait-sized chrome, landscape previews, header removal and frame geometry.');

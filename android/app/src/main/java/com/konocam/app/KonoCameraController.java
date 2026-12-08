@@ -1,5 +1,6 @@
 package com.konocam.app;
 
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.graphics.BitmapFactory;
@@ -14,12 +15,16 @@ import android.graphics.Matrix;
 import android.graphics.drawable.ColorDrawable;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CaptureRequest;
+import android.hardware.camera2.CameraCaptureSession;
+import android.hardware.camera2.TotalCaptureResult;
+import android.hardware.camera2.CaptureResult;
 import android.net.Uri;
 import android.os.Build;
 import android.os.SystemClock;
 import android.os.Trace;
 import android.util.Size;
 import android.view.Surface;
+import android.view.Gravity;
 import android.view.OrientationEventListener;
 import android.view.View;
 import android.view.ViewGroup;
@@ -32,6 +37,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.OptIn;
 import androidx.camera.camera2.interop.Camera2CameraControl;
 import androidx.camera.camera2.interop.Camera2CameraInfo;
+import androidx.camera.camera2.interop.Camera2Interop;
 import androidx.camera.camera2.interop.CaptureRequestOptions;
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop;
 import androidx.camera.core.Camera;
@@ -71,6 +77,7 @@ import java.util.concurrent.TimeUnit;
 
 final class KonoCameraController {
     private static final int PREVIEW_ROTATION = Surface.ROTATION_0;
+    private static final long FLASH_READY_TIMEOUT_MS = 750;
 
     interface StateCallback {
         void complete(JSObject state, Exception error);
@@ -103,6 +110,7 @@ final class KonoCameraController {
     private ImageAnalysis imageAnalysis;
     private VideoCapture<Recorder> videoCapture;
     private Recording activeVideoRecording;
+    private boolean videoExposureLocked;
     private File activeVideoFile;
     private long activeVideoStartedAt;
     private VideoFileCallback pendingVideoStopCallback;
@@ -115,10 +123,14 @@ final class KonoCameraController {
     private boolean monochromePreview;
     private boolean expandedPreview;
     private boolean squarePreview;
+    private boolean edgeAlignedPreview;
+    private boolean videoPreview;
     private double previewAspect;
 
-    void setPreviewAspect(double aspect) {
+    void setPreviewAspect(double aspect, boolean edgeAligned, boolean videoPreview) {
         previewAspect = Double.isFinite(aspect) && aspect > 0 ? aspect : 0;
+        edgeAlignedPreview = edgeAligned;
+        this.videoPreview = videoPreview;
     }
     private boolean visualLevelEnabled;
     private KonoVisualLevelView visualLevelView;
@@ -130,7 +142,8 @@ final class KonoCameraController {
     private int lastMeteringCell = -2;
     private final Runnable highlightMeteringTick = this::updateHighlightMetering;
     private View flashView;
-    private View captureFeedbackView;
+    private ColorDrawable captureFeedback;
+    private ValueAnimator captureFeedbackFade;
     private ImageView overlayView;
     private View cornerMaskView;
     private boolean active;
@@ -139,12 +152,27 @@ final class KonoCameraController {
     private int sessionGeneration;
     private int captureRotation = Surface.ROTATION_0;
     private boolean flashEnabled;
+    // TTL: a short torch pre-flash is metered off the preview, then the shot fires at a computed manual exposure.
+    private volatile boolean flashTtl;
+    private boolean ttlAeLock;
+    private long ttlExposureNs;
+    private int ttlIso;
     private float cropFactor = 1f;
     private String facingMode = "environment";
     private boolean highestQuality;
     private boolean boundHighestQuality;
 
     void setHighestQuality(boolean enabled) { highestQuality = enabled; }
+    /** Full resolution: ask CameraX for the sensor's largest still size (e.g. 48 MP), whatever the quality mode. */
+    void setFullResolution(boolean enabled) { fullResolution = enabled; }
+    private boolean fullResolution;
+    private boolean boundFullResolution;
+    /** RAW mode: bind RAW+JPEG and save a DNG next to every photo (developed later by KonoRawDeveloper). */
+    private boolean rawMode;
+    private boolean boundRawMode;
+    private boolean boundRawCapture;
+    void setRawMode(boolean enabled) { rawMode = enabled; }
+    boolean isRawCaptureBound() { return boundRawCapture; }
     private JSObject previewRect;
     private JSObject shellRect;
     private String overlayPath;
@@ -154,17 +182,193 @@ final class KonoCameraController {
     private int overlayLoadGeneration;
     private boolean previewGeometryUpdateScheduled;
     private boolean customFocusLocked;
+    /** Focus distance held by the focus lock, or -1. Shares one Camera2 option set with manual exposure. */
+    private float focusLockDiopters = -1f;
+    /**
+     * Standing focus lock, applied with every request so the shutter never waits for focus:
+     * "snap" = 2.5 m (Ricoh-style, sharp from a couple of metres to infinity), "defocus" = closest focus
+     * (everything else soft), "off" = autofocus.
+     */
+    private volatile String standingFocus = "off";
+
+    void setStandingFocus(String mode) {
+        String next = "snap".equals(mode) || "defocus".equals(mode) ? mode : "off";
+        activity.runOnUiThread(() -> {
+            if (next.equals(standingFocus)) return;
+            standingFocus = next;
+            if ("off".equals(next) && camera != null) camera.getCameraControl().cancelFocusAndMetering();
+            applyCamera2Options();
+        });
+    }
+
+    /**
+     * Snap focus position. This lens reports UNCALIBRATED focus units (0..10), which track dioptres only
+     * roughly. 0.4 (~2.5 m) left near subjects soft, so ~1.4 m: sharp from ~1 m to far with this DOF.
+     */
+    private static final float SNAP_FOCUS = 0.7f;
+
+    private float standingDiopters() {
+        if ("off".equals(standingFocus) || "user".equals(facingMode)) return -1f;
+        if (camera == null && buffer == null) return -1f;
+        try {
+            Float max = camera != null ? Camera2CameraInfo.from(camera.getCameraInfo())
+                .getCameraCharacteristic(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) : buffer.minimumFocusDistance();
+            if (max == null || max <= 0f) return -1f;
+            return "snap".equals(standingFocus) ? Math.min(SNAP_FOCUS, max) : max;
+        } catch (RuntimeException error) {
+            return -1f;
+        }
+    }
+    // Manual shutter for stops past the camera's compensation range (-4/-5): auto exposure hands over
+    // its last metered shutter/ISO, then KONO shortens them and keeps the preview level steady itself.
+    private boolean manualExposureCapable;
+    private android.util.Range<Long> manualExposureTimeRange;
+    private android.util.Range<Integer> manualIsoRange;
+    private volatile long autoExposureNs;
+    private volatile int autoIso;
+    // Last frame auto exposure had settled on at the requested compensation: the takeover starting point.
+    private volatile long settledExposureNs;
+    private volatile int settledIso;
+    private volatile int expectedCompensationIndex = Integer.MIN_VALUE;
+    private long manualExposureNs;
+    private int manualIso;
+    private float manualExtraEv;
+    private float manualTargetLuma = -1f;
+    private boolean manualExposurePending;
+    private volatile long lastFocusLogAt;
+    private final CameraCaptureSession.CaptureCallback exposureResultCallback = new CameraCaptureSession.CaptureCallback() {
+        @Override
+        public void onCaptureCompleted(@NonNull CameraCaptureSession session, @NonNull CaptureRequest request, @NonNull TotalCaptureResult result) {
+            long nowMs = SystemClock.elapsedRealtime();
+            if (nowMs - lastFocusLogAt > 1000) {
+                // The lens is uncalibrated (arbitrary 0..max units), so log where AF lands to map snap distances.
+                lastFocusLogAt = nowMs;
+                android.util.Log.d("KonoFocus", "focus " + result.get(CaptureResult.LENS_FOCUS_DISTANCE)
+                    + " afState " + result.get(CaptureResult.CONTROL_AF_STATE) + " afMode " + result.get(CaptureResult.CONTROL_AF_MODE));
+            }
+            Integer aeMode = result.get(CaptureResult.CONTROL_AE_MODE);
+            Long time = result.get(CaptureResult.SENSOR_EXPOSURE_TIME);
+            Integer iso = result.get(CaptureResult.SENSOR_SENSITIVITY);
+            if (aeMode == null || aeMode == CaptureResult.CONTROL_AE_MODE_OFF || time == null || iso == null || time <= 0 || iso <= 0) return;
+            autoExposureNs = time;
+            autoIso = iso;
+            Integer compensation = result.get(CaptureResult.CONTROL_AE_EXPOSURE_COMPENSATION);
+            Integer aeState = result.get(CaptureResult.CONTROL_AE_STATE);
+            boolean settled = aeState == null || aeState == CaptureResult.CONTROL_AE_STATE_CONVERGED
+                || aeState == CaptureResult.CONTROL_AE_STATE_LOCKED || aeState == CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED;
+            if (!settled || compensation == null) return;
+            Float aperture = result.get(CaptureResult.LENS_APERTURE);
+            if (aperture != null && aperture > 0) lastAperture = aperture;
+            boolean matches = buffer != null || compensation == expectedCompensationIndex;
+            if (!matches && expectedCompensationIndex != Integer.MIN_VALUE && nowMs - lastCompensationRepairAt > 700) {
+                // CameraX drops a compensation request sent while the camera is still opening (after any rebind),
+                // so the camera can sit at another value than we asked for. Waiting for a match froze the whole
+                // exposure loop until the user nudged exposure by hand: re-send it instead.
+                lastCompensationRepairAt = nowMs;
+                final int wanted = expectedCompensationIndex;
+                android.util.Log.d("KonoExposure", "camera at comp " + compensation + ", wanted " + wanted + ": re-sending");
+                activity.runOnUiThread(() -> {
+                    if (camera != null && buffer == null && expectedCompensationIndex == wanted)
+                        camera.getCameraControl().setExposureCompensationIndex(wanted);
+                });
+            }
+            if (matches) {
+                settledExposureNs = time;
+                settledIso = iso;
+                if (manualExposurePending) activity.runOnUiThread(KonoCameraController.this::syncManualExposure);
+            }
+            // The scene key uses the compensation the camera really applied, so it never needs the match.
+            updateSceneKey(time, iso, compensation, nowMs);
+        }
+    };
+    // Scene key: the camera's AE pulls every scene to mid-grey, so a night street comes out like daylight.
+    // Measure how bright the scene really is (EV100 from the settled shutter, ISO and aperture, with our own
+    // compensation added back so the loop can't chase itself) and let dark scenes stay darker, bright sun a
+    // touch brighter. It moves one small step at a time so the viewfinder glides instead of jumping.
+    private volatile float sceneKeyEv;
+    private long sceneKeyUpdatedAt;
+    private double sceneEv100Smoothed = Double.NaN;
+
+    static float sceneKeyFor(double ev100) {
+        if (ev100 <= 2) return -1.0f;
+        if (ev100 < 7) return (float) (-1.0 + (ev100 - 2) / 5.0 * 0.7);
+        if (ev100 < 9) return (float) (-0.3 + (ev100 - 7) / 2.0 * 0.3);
+        if (ev100 < 12) return 0f;
+        if (ev100 < 15) return (float) ((ev100 - 12) / 3.0 * 0.3);
+        return 0.3f;
+    }
+
+    private volatile float lastAperture = 2f;
+    private long lastCompensationRepairAt;
+
+    private double compensationStep() {
+        KonoBufferEngine engine = buffer;
+        if (camera != null) return camera.getCameraInfo().getExposureState().getExposureCompensationStep().doubleValue();
+        return engine != null ? engine.exposureStep() : 0;
+    }
+
+    private void updateSceneKey(long timeNs, int iso, int compensationIndex, long nowMs) {
+        double n = lastAperture;
+        double ev100 = Math.log(n * n / (timeNs / 1e9)) / Math.log(2) - Math.log(iso / 100.0) / Math.log(2)
+            + compensationIndex * compensationStep();
+        updateSceneKeyEv(ev100, timeNs, iso, compensationIndex, nowMs);
+    }
+
+    private void updateSceneKeyEv(double ev100, long timeNs, int iso, int compensationIndex, long nowMs) {
+        KonoBufferEngine engine = buffer;
+        if ((camera == null && engine == null) || nowMs - sceneKeyUpdatedAt < 400) return;
+        sceneKeyUpdatedAt = nowMs;
+        double n = lastAperture;
+        double step = compensationStep();
+        sceneEv100Smoothed = Double.isNaN(sceneEv100Smoothed) ? ev100 : sceneEv100Smoothed * 0.7 + ev100 * 0.3;
+        float target = sceneKeyFor(sceneEv100Smoothed);
+        float next = sceneKeyEv + Math.max(-0.1f, Math.min(0.1f, target - sceneKeyEv));
+        if (Math.abs(next - sceneKeyEv) < 0.005f) return;
+        int before = step > 0 ? Math.round((KonoHighlightMetering.bias(exposurePriority) + sceneKeyEv) / (float) step) : 0;
+        sceneKeyEv = next;
+        int after = step > 0 ? Math.round((KonoHighlightMetering.bias(exposurePriority) + next) / (float) step) : 0;
+        if (nowMs - lastSceneLogAt > 2000) {
+            lastSceneLogAt = nowMs;
+            android.util.Log.d("KonoExposure", String.format(java.util.Locale.ROOT,
+                "scene EV100 %.1f key %.2f (target %.2f) t=%.1fms iso=%d f/%.1f comp=%d", sceneEv100Smoothed, next, target, timeNs / 1e6, iso, n, compensationIndex));
+        }
+        if (before != after) activity.runOnUiThread(this::applyHighlightExposureBias);
+    }
+    private long lastSceneLogAt;
+
+    /** The stops we ask the camera for: the exposure-priority mode plus the scene key. */
+    private float wantedExposureEv() {
+        return KonoHighlightMetering.bias(exposurePriority) + sceneKeyEv;
+    }
+
     private final Object analysisFrameLock = new Object();
     private FrameCallback pendingAnalysisFrame;
     private boolean analysisBinding;
     private boolean sceneVisible=true;
+    private boolean meteringForeground = true;
+    void setMeteringForeground(boolean foreground) {
+        activity.runOnUiThread(() -> {meteringForeground = foreground;scheduleHighlightMetering(0);});
+    }
     void setSceneVisible(boolean visible) {
         sceneVisible=visible;
-        activity.runOnUiThread(()->{if(previewShell!=null)previewShell.setAlpha(visible?1f:0f);});
+        activity.runOnUiThread(()->{if(previewShell!=null)previewShell.setAlpha(visible?1f:0f);scheduleHighlightMetering(0);});
     }
     private java.util.function.IntConsumer pageOrientationListener;
+    private java.util.function.BiConsumer<Long, Integer> manualExposureListener;
+    void setManualExposureListener(java.util.function.BiConsumer<Long, Integer> listener) { manualExposureListener = listener; }
+    private void reportManualExposure() {
+        if (manualExposureListener != null) manualExposureListener.accept(manualExposureNs, manualIso);
+    }
 
     void setPageOrientationListener(java.util.function.IntConsumer listener) { pageOrientationListener = listener; }
+    /** Track the physical orientation whenever the app is in front, camera running or not. */
+    void setOrientationTracking(boolean foreground) {
+        activity.runOnUiThread(() -> {
+            if (foreground && orientationListener.canDetectOrientation()) orientationListener.enable();
+            else if (!foreground) orientationListener.disable();
+        });
+    }
+
     int pageOrientationDegrees() {
         return switch (captureRotation) {
             case Surface.ROTATION_90 -> 90;
@@ -203,6 +407,7 @@ final class KonoCameraController {
         facingMode = normalizeFacing(requestedFacingMode);
         flashEnabled = flash;
         cropFactor = Math.max(1f, (float)crop);
+        bufferFailed = false; // a new camera session may try the Buffer engine again
         this.previewRect = previewRect;
         this.shellRect = shellRect;
         this.overlayPath = overlayPath;
@@ -250,8 +455,8 @@ final class KonoCameraController {
             callback.complete(new JSObject().put("native", true).put("cancelled", true), null);
             return;
         }
-        if (previewView.getPreviewStreamState().getValue() == PreviewView.StreamState.STREAMING) {
-            scheduleHighlightMetering();
+        if (buffer != null ? buffer.streaming() : previewView.getPreviewStreamState().getValue() == PreviewView.StreamState.STREAMING) {
+            scheduleHighlightMetering(0);
             previewShell.setContentDescription("KONO camera ready");
             endAsyncTrace("KonoCameraReady", generation);
             callback.complete(cameraState(), null);
@@ -260,14 +465,13 @@ final class KonoCameraController {
         if (SystemClock.elapsedRealtime() >= deadline) {
             active = false;
             startRequested = false;
-            orientationListener.disable();
             unbindCameraUseCases();
             previewShell.setVisibility(View.GONE);
             endAsyncTrace("KonoCameraReady", generation);
             callback.complete(null, new IllegalStateException("Camera preview did not start. Please retry."));
             return;
         }
-        previewView.postDelayed(() -> awaitPreviewStreaming(generation, deadline, callback), 50);
+        previewView.postDelayed(() -> awaitPreviewStreaming(generation, deadline, callback), 16);
     }
 
     void stop(Runnable complete) {
@@ -276,7 +480,8 @@ final class KonoCameraController {
             startRequested = false;
             active = false;
             hardwareShutterEnabled = false;
-            orientationListener.disable();
+            // The orientation listener stays on while the app is in front (setOrientationTracking): the gallery
+            // needs a fresh sensor angle even when the camera is released.
             unbindCameraUseCases();
             if (previewShell != null) previewShell.setVisibility(View.GONE);
             complete.run();
@@ -331,7 +536,57 @@ final class KonoCameraController {
     }
     void setPreviewOffset(double x,double y) {
         activity.runOnUiThread(() -> {
-            if (previewShell != null) {previewShell.setTranslationX((float)x*density);previewShell.setTranslationY((float)y * density);}
+            if (previewShell != null) {
+                // A direct position (finger-following) always wins over a running slide.
+                previewShell.animate().cancel();
+                previewShell.setTranslationX((float)x*density);previewShell.setTranslationY((float)y * density);
+            }
+        });
+    }
+
+    interface SnapshotCallback { void complete(java.io.File file, Exception error); }
+
+    /**
+     * Writes a small JPEG of what the preview currently shows (as displayed, cropped by the view) so the
+     * web camera body can slide with a still image that is always in sync with it.
+     */
+    void previewSnapshot(java.io.File target, int maxSide, SnapshotCallback callback) {
+        activity.runOnUiThread(() -> {
+            try {
+                if (previewView == null || !active) throw new IllegalStateException("Camera preview is not running");
+                Bitmap frame = previewView.getBitmap();
+                if (frame == null) throw new IllegalStateException("Preview frame unavailable");
+                float scale = Math.min(1f, maxSide / (float) Math.max(frame.getWidth(), frame.getHeight()));
+                Bitmap small = scale < 1f ? Bitmap.createScaledBitmap(frame, Math.max(1, Math.round(frame.getWidth() * scale)),
+                    Math.max(1, Math.round(frame.getHeight() * scale)), true) : frame;
+                try (java.io.FileOutputStream out = new java.io.FileOutputStream(target)) {
+                    small.compress(Bitmap.CompressFormat.JPEG, 82, out);
+                } finally {
+                    if (small != frame) small.recycle();
+                    frame.recycle();
+                }
+                callback.complete(target, null);
+            } catch (Exception error) {
+                callback.complete(null, error);
+            }
+        });
+    }
+
+    /**
+     * Slides the native preview in one animation with the same duration and cubic-bezier easing as the
+     * web camera body, instead of per-frame bridge updates that lag a frame or two behind the page.
+     */
+    void animatePreviewOffset(double x, double y, long durationMs, long delayMs, float[] bezier) {
+        activity.runOnUiThread(() -> {
+            if (previewShell == null) return;
+            previewShell.animate().cancel();
+            android.view.ViewPropertyAnimator animator = previewShell.animate()
+                .translationX((float) x * density).translationY((float) y * density)
+                .setDuration(Math.max(0, durationMs)).setStartDelay(Math.max(0, delayMs));
+            if (bezier != null && bezier.length == 4) {
+                animator.setInterpolator(new android.view.animation.PathInterpolator(bezier[0], bezier[1], bezier[2], bezier[3]));
+            }
+            animator.start();
         });
     }
 
@@ -342,18 +597,64 @@ final class KonoCameraController {
         });
     }
 
+    /**
+     * Exposure the camera could not apply because its compensation range ended (e.g. -4/-5 on a
+     * -2 EV camera). Negative EV, or 0. Photos get the same amount in processing (captureEffectsState).
+     */
+    private float digitalExposureEv() {
+        return manualExposureCapable ? 0f : exposureShortfallEv();
+    }
+
+    float currentDigitalExposureEv() {
+        return digitalExposureEv();
+    }
+
+    /** Stops the compensation range cannot reach (negative, or 0). */
+    private float exposureShortfallEv() {
+        if (camera == null) return 0f;
+        var exposure = camera.getCameraInfo().getExposureState();
+        float step = exposure.getExposureCompensationStep().floatValue();
+        float wanted = wantedExposureEv();
+        if (!exposure.isExposureCompensationSupported() || step <= 0f) return Math.min(0f, wanted);
+        int applied = exposure.getExposureCompensationRange().clamp(Math.round(wanted / step));
+        return Math.min(0f, wanted - applied * step);
+    }
+
+    /** Live look on the viewfinder (a RenderEffect from KonoPreviewLook), or null for the plain preview. */
+    private Object previewLookEffect;
+
+    void setPreviewLook(Object effect) {
+        activity.runOnUiThread(() -> {
+            previewLookEffect = effect;
+            KonoPreviewLook.apply(previewView, effect);
+            if (buffer != null) KonoPreviewLook.apply(buffer.view, effect);
+        });
+    }
+
     private void applyPreviewMonochrome() {
         if (previewView == null) return;
-        if (!monochromePreview) {
+        KonoPreviewLook.apply(previewView, previewLookEffect);
+        if (buffer != null) KonoPreviewLook.apply(buffer.view, previewLookEffect);
+        float digitalEv = digitalExposureEv();
+        if (!monochromePreview && digitalEv > -0.05f) {
             previewView.setLayerType(View.LAYER_TYPE_NONE, null);
+            if (buffer != null) buffer.view.setLayerType(View.LAYER_TYPE_NONE, null);
             return;
         }
-        // Compatible CameraX uses a TextureView; desaturate only its display layer.
+        // Compatible CameraX uses a TextureView; desaturate / dim only its display layer.
         ColorMatrix matrix = new ColorMatrix();
-        matrix.setSaturation(0f);
+        if (monochromePreview) matrix.setSaturation(0f);
+        if (digitalEv <= -0.05f) {
+            // Same math as the photo: KonoImageProcessor multiplies the encoded values by 2^ev.
+            float gain = (float) Math.pow(2.0, digitalEv);
+            ColorMatrix dim = new ColorMatrix();
+            dim.setScale(gain, gain, gain, 1f);
+            matrix.postConcat(dim);
+        }
         Paint paint = new Paint();
         paint.setColorFilter(new ColorMatrixColorFilter(matrix));
         previewView.setLayerType(View.LAYER_TYPE_HARDWARE, paint);
+        if (buffer != null) buffer.view.setLayerType(View.LAYER_TYPE_HARDWARE, paint);
     }
 
     void setExpandedPreview(boolean enabled) {
@@ -375,6 +676,7 @@ final class KonoCameraController {
     void setPhotoProcessing(boolean processing) {
         activity.runOnUiThread(() -> {
             photoProcessing = processing;
+            scheduleHighlightMetering(0);
             if (previewShell != null) {
                 previewShell.setContentDescription(processing ? "KONO photo processing" : "KONO camera ready");
             }
@@ -407,38 +709,238 @@ final class KonoCameraController {
     }
 
     void setExposurePriority(String mode) {
-        String requested = "shadow".equals(mode) || "highlight".equals(mode) ? mode : "normal";
+        setExposurePriority(mode, null);
+    }
+
+    void setExposurePriority(String mode, java.util.function.Consumer<Float> applied) {
+        String requested = KonoHighlightMetering.bias(mode) != 0 ? mode : "normal";
         activity.runOnUiThread(() -> {
-            if (exposurePriority.equals(requested)) return;
+            if (exposurePriority.equals(requested)) {
+                if (applied != null) applied.accept(digitalExposureEv());
+                return;
+            }
+            String previous = exposurePriority;
             exposurePriority = requested;
-            highlightPriority = "highlight".equals(requested);
-            lastMeteringCell = -2;
+            boolean nextHighlight = requested.startsWith("highlight");
+            boolean resetZone = "normal".equals(requested) || "normal".equals(previous) || nextHighlight != highlightPriority;
+            highlightPriority = nextHighlight;
+            if (resetZone) lastMeteringCell = -2;
             applyHighlightExposureBias();
-            if (camera != null) camera.getCameraControl().cancelFocusAndMetering();
-            scheduleHighlightMetering();
+            if (resetZone && camera != null && !customFocusLocked) camera.getCameraControl().cancelFocusAndMetering();
+            scheduleHighlightMetering(0);
+            if (applied != null) applied.accept(digitalExposureEv());
         });
     }
 
     private void applyHighlightExposureBias() {
+        if (buffer != null) { pushBufferControls(); return; }
         if (camera == null) return;
         var exposure = camera.getCameraInfo().getExposureState();
         float step = exposure.getExposureCompensationStep().floatValue();
         if (!exposure.isExposureCompensationSupported() || step <= 0f) return;
-        int index = "normal".equals(exposurePriority) ? 0 : Math.round((highlightPriority ? -0.7f : 0.7f) / step);
-        camera.getCameraControl().setExposureCompensationIndex(exposure.getExposureCompensationRange().clamp(index));
+        int index = Math.round(wantedExposureEv() / step);
+        int compensation = exposure.getExposureCompensationRange().clamp(index);
+        if (compensation != expectedCompensationIndex) {
+            expectedCompensationIndex = compensation;
+            settledExposureNs = 0;
+            settledIso = 0;
+        }
+        camera.getCameraControl().setExposureCompensationIndex(compensation);
+        syncManualExposure();
+        applyPreviewMonochrome(); // dims the viewfinder for stops past the camera's limit (no manual sensor)
     }
 
-    private void scheduleHighlightMetering() {
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    private void readManualExposureSupport() {
+        manualExposureCapable = false;
+        if (camera == null) return;
+        try {
+            Camera2CameraInfo info = Camera2CameraInfo.from(camera.getCameraInfo());
+            int[] caps = info.getCameraCharacteristic(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES);
+            manualExposureTimeRange = info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE);
+            manualIsoRange = info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE);
+            if (caps == null || manualExposureTimeRange == null || manualIsoRange == null) return;
+            for (int cap : caps) {
+                if (cap == CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR) manualExposureCapable = true;
+            }
+        } catch (RuntimeException ignored) {
+            manualExposureCapable = false;
+        }
+    }
+
+    /** Engage, retune or release the manual shutter to match the selected stop. Main thread. */
+    private void syncManualExposure() {
+        float extra = camera == null ? 0f : exposureShortfallEv();
+        if (!manualExposureCapable || extra > -0.05f) {
+            manualExposurePending = false;
+            if (manualExposureNs != 0) {
+                android.util.Log.d("KonoManualExposure", "released to auto exposure");
+                manualExposureNs = 0;
+                manualIso = 0;
+                manualTargetLuma = -1f;
+                applyCamera2Options();
+                reportManualExposure();
+            }
+            return;
+        }
+        double product;
+        if (manualExposureNs != 0) {
+            if (Math.abs(extra - manualExtraEv) < 0.01f) return;
+            product = (double) manualExposureNs * manualIso * Math.pow(2.0, extra - manualExtraEv);
+            if (manualTargetLuma > 0f) manualTargetLuma *= (float) Math.pow(2.0, (extra - manualExtraEv) / 2.2);
+        } else {
+            long time = settledExposureNs;
+            int iso = settledIso;
+            if (time <= 0 || iso <= 0) {
+                manualExposurePending = true; // the next metered frame finishes the takeover
+                return;
+            }
+            product = (double) time * iso * Math.pow(2.0, extra);
+            manualTargetLuma = -1f;
+        }
+        manualExposurePending = false;
+        manualExtraEv = extra;
+        setManualExposureProduct(product, manualExposureNs != 0 ? manualExposureNs : settledExposureNs);
+    }
+
+    /** Split shutter x ISO: lower ISO first (cleaner), then shorten the shutter. */
+    private void setManualExposureProduct(double product, long shutterCeiling) {
+        int isoMin = manualIsoRange.getLower();
+        int isoMax = manualIsoRange.getUpper();
+        long ceiling = Math.max(manualExposureTimeRange.getLower(), Math.min(shutterCeiling, 33_000_000L));
+        int iso = (int) Math.round(Math.max(isoMin, Math.min(isoMax, product / ceiling)));
+        long time = Math.round(product / iso);
+        time = Math.max(manualExposureTimeRange.getLower(), Math.min(ceiling, time));
+        if (time == manualExposureNs && iso == manualIso) return;
+        manualExposureNs = time;
+        manualIso = iso;
+        applyCamera2Options();
+        android.util.Log.d("KonoManualExposure", "shutter " + time / 1000 + "us iso " + iso + " extra " + manualExtraEv);
+        reportManualExposure();
+    }
+
+    /** One Camera2 option set: CameraX replaces it wholesale, so focus lock and manual shutter share it. */
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    private ListenableFuture<Void> applyCamera2Options() {
+        if (buffer != null) { pushBufferControls(); return null; }
+        if (camera == null) return null;
+        CaptureRequestOptions.Builder options = new CaptureRequestOptions.Builder();
+        float lockDiopters = focusLockDiopters >= 0f ? focusLockDiopters : standingDiopters();
+        if (lockDiopters >= 0f) {
+            options.setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
+                .setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, lockDiopters);
+        }
+        if (ttlExposureNs > 0 && ttlIso > 0) {
+            options.setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
+                .setCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME, ttlExposureNs)
+                .setCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY, ttlIso)
+                .setCaptureRequestOption(CaptureRequest.SENSOR_FRAME_DURATION, Math.max(33_333_333L, ttlExposureNs))
+                .setCaptureRequestOption(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH);
+        } else if (videoExposureLocked || ttlAeLock) {
+            options.setCaptureRequestOption(CaptureRequest.CONTROL_AE_LOCK, true);
+        } else if (manualExposureNs > 0 && manualIso > 0) {
+            options.setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
+                .setCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME, manualExposureNs)
+                .setCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY, manualIso)
+                .setCaptureRequestOption(CaptureRequest.SENSOR_FRAME_DURATION, Math.max(33_333_333L, manualExposureNs));
+        }
+        // Softer JPEG: switch the phone's sharpening off where the camera offers it (RAW data is untouched by it).
+        if (edgeOffSupported()) {
+            options.setCaptureRequestOption(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_OFF);
+        }
+        return Camera2CameraControl.from(camera.getCameraControl()).setCaptureRequestOptions(options.build());
+    }
+
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    private boolean edgeOffSupported() {
+        try {
+            int[] modes = Camera2CameraInfo.from(camera.getCameraInfo())
+                .getCameraCharacteristic(android.hardware.camera2.CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES);
+            if (modes == null) return false;
+            for (int mode : modes) if (mode == CaptureRequest.EDGE_MODE_OFF) return true;
+        } catch (RuntimeException ignored) { }
+        return false;
+    }
+
+    private void resetManualExposureState() {
+        manualExposureNs = 0;
+        manualIso = 0;
+        manualTargetLuma = -1f;
+        manualExposurePending = false;
+        autoExposureNs = 0;
+        autoIso = 0;
+        settledExposureNs = 0;
+        settledIso = 0;
+        expectedCompensationIndex = Integer.MIN_VALUE;
+        focusLockDiopters = -1f;
+    }
+
+    /** Auto exposure is off at -4/-5: hold the preview level from the takeover, so a scene change still adapts. */
+    private void trackManualExposure() {
+        long sum = 0;
+        for (int pixel : meteringPixels) {
+            sum += ((pixel >> 16) & 0xff) * 54L + ((pixel >> 8) & 0xff) * 183L + (pixel & 0xff) * 19L;
+        }
+        float luma = Math.max(1f, sum / 256f / meteringPixels.length);
+        if (manualTargetLuma <= 0f) {
+            manualTargetLuma = luma;
+            return;
+        }
+        double stops = Math.log(manualTargetLuma / luma) / Math.log(2.0) * 2.2;
+        // Auto exposure is off here, so the camera reports no metering: estimate the scene's EV100 from our own
+        // shutter/ISO and how far the preview sits from its target, and keep the scene key moving. Without this
+        // the key froze at its night value and auto exposure never came back in brighter light.
+        if (manualExposureNs > 0 && manualIso > 0) {
+            double n = lastAperture;
+            double ev100 = Math.log(n * n / (manualExposureNs / 1e9)) / Math.log(2) - Math.log(manualIso / 100.0) / Math.log(2)
+                + manualExtraEv - stops;
+            var exposure = camera.getCameraInfo().getExposureState();
+            double step = compensationStep();
+            int applied = exposure.getExposureCompensationIndex();
+            updateSceneKeyEv(ev100 + applied * step, manualExposureNs, manualIso, applied, SystemClock.elapsedRealtime());
+        }
+        // Small, frequent corrections read as a smooth glide; the old 0.25 dead band and 1-stop jumps stepped visibly.
+        if (Math.abs(stops) < 0.12) return;
+        stops = Math.max(-0.35, Math.min(0.35, stops * 0.3));
+        setManualExposureProduct((double) manualExposureNs * manualIso * Math.pow(2.0, stops),
+            Math.max(manualExposureNs, settledExposureNs));
+    }
+
+    /** Elapsed time a still capture started, 0 when none is in flight. */
+    private volatile long stillInFlightSince;
+
+    /** True while a shot is being taken; a stuck flag gives up after 5 s so metering can never freeze. */
+    private boolean meteringPaused() {
+        long since = stillInFlightSince;
+        return since != 0 && SystemClock.elapsedRealtime() - since < 5000;
+    }
+
+    private int meteringCandidate = Integer.MIN_VALUE;
+    private int meteringCandidateTicks;
+
+    private void scheduleHighlightMetering(int delayMs) {
         if (previewView == null) return;
         previewView.removeCallbacks(highlightMeteringTick);
-        if (!"normal".equals(exposurePriority) && active && startRequested) previewView.postDelayed(highlightMeteringTick, 1000);
+        if (!"normal".equals(exposurePriority) && active && startRequested && sceneVisible && meteringForeground)
+            previewView.postDelayed(highlightMeteringTick, meteringPaused() ? Math.max(delayMs, 300) : delayMs);
     }
 
     private void updateHighlightMetering() {
-        if ("normal".equals(exposurePriority) || !active || !startRequested || camera == null) return;
+        if ("normal".equals(exposurePriority) || !active || !startRequested || !sceneVisible || !meteringForeground || camera == null) return;
         try {
-            TextureView texture = findPreviewTexture(previewView);
-            if (!photoProcessing && !customFocusLocked && activeVideoRecording == null
+            TextureView texture = buffer != null ? buffer.view : findPreviewTexture(previewView);
+            if (manualExposureNs != 0) {
+                if (!meteringPaused() && texture != null && texture.isAvailable()
+                        && previewView.getPreviewStreamState().getValue() == PreviewView.StreamState.STREAMING) {
+                    if (meteringBitmap == null) meteringBitmap = Bitmap.createBitmap(
+                        KonoHighlightMetering.WIDTH, KonoHighlightMetering.HEIGHT, Bitmap.Config.ARGB_8888);
+                    if (texture.getBitmap(meteringBitmap) != null) {
+                        meteringBitmap.getPixels(meteringPixels, 0, KonoHighlightMetering.WIDTH, 0, 0,
+                            KonoHighlightMetering.WIDTH, KonoHighlightMetering.HEIGHT);
+                        trackManualExposure();
+                    }
+                }
+            } else if (!meteringPaused() && !customFocusLocked && activeVideoRecording == null
                     && texture != null && texture.isAvailable()
                     && previewView.getPreviewStreamState().getValue() == PreviewView.StreamState.STREAMING) {
                 if (meteringBitmap == null) meteringBitmap = Bitmap.createBitmap(
@@ -446,17 +948,31 @@ final class KonoCameraController {
                 if (texture.getBitmap(meteringBitmap) != null) {
                     meteringBitmap.getPixels(meteringPixels, 0, KonoHighlightMetering.WIDTH, 0, 0,
                         KonoHighlightMetering.WIDTH, KonoHighlightMetering.HEIGHT);
-                    int cell = highlightPriority ? KonoHighlightMetering.brightestCell(meteringPixels) : KonoHighlightMetering.darkestCell(meteringPixels);
-                    if (cell != lastMeteringCell) {
-                        float x = cell < 0 ? 0.5f : KonoHighlightMetering.x(cell);
-                        float y = cell < 0 ? 0.5f : KonoHighlightMetering.y(cell);
-                        MeteringPoint point = previewView.getMeteringPointFactory().createPoint(
-                            x * previewView.getWidth(), y * previewView.getHeight(), 0.2f);
-                        FocusMeteringAction action = new FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AE)
-                            .disableAutoCancel().build();
-                        if (camera.getCameraInfo().isFocusMeteringSupported(action)) {
-                            camera.getCameraControl().startFocusAndMetering(action);
+                    int cell = KonoHighlightMetering.priorityCell(meteringPixels, highlightPriority, lastMeteringCell);
+                    // Debounce: switch only after the same new choice on 3 ticks in a row (~1 s). Every switch
+                    // restarts the camera's AE search, so flip-flopping reads as exposure pumping.
+                    if (cell == lastMeteringCell) { meteringCandidate = Integer.MIN_VALUE; meteringCandidateTicks = 0; }
+                    else if (cell != meteringCandidate) { meteringCandidate = cell; meteringCandidateTicks = 1; }
+                    else meteringCandidateTicks++;
+                    boolean first = lastMeteringCell == -2;
+                    if (cell != lastMeteringCell && (first || meteringCandidateTicks >= 3)) {
+                        meteringCandidate = Integer.MIN_VALUE;
+                        meteringCandidateTicks = 0;
+                        if (cell < 0) {
+                            // No clear highlight/shadow: give exposure back to the camera's whole-frame meter
+                            // (the bias still applies) instead of pinning it to a small centre spot.
+                            camera.getCameraControl().cancelFocusAndMetering();
                             lastMeteringCell = cell;
+                        } else {
+                            MeteringPoint point = previewView.getMeteringPointFactory().createPoint(
+                                KonoHighlightMetering.x(cell) * previewView.getWidth(),
+                                KonoHighlightMetering.y(cell) * previewView.getHeight(), 0.4f);
+                            FocusMeteringAction action = new FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AE)
+                                .disableAutoCancel().build();
+                            if (camera.getCameraInfo().isFocusMeteringSupported(action)) {
+                                camera.getCameraControl().startFocusAndMetering(action);
+                                lastMeteringCell = cell;
+                            }
                         }
                     }
                 }
@@ -464,7 +980,7 @@ final class KonoCameraController {
         } catch (RuntimeException ignored) {
             // Some devices cannot read back the preview; retain the protective EV bias.
         } finally {
-            scheduleHighlightMetering();
+            scheduleHighlightMetering(300);
         }
     }
 
@@ -491,30 +1007,44 @@ final class KonoCameraController {
         });
     }
 
-    void pulseCaptureFeedback(Runnable synchronizedFeedback) {
+    private void pulseCaptureFeedback() {
         activity.runOnUiThread(() -> {
-            if (captureFeedbackView != null) {
-                captureFeedbackView.animate().cancel();
-                captureFeedbackView.setAlpha(1f);
-                captureFeedbackView.postDelayed(() -> captureFeedbackView.animate()
-                    .alpha(0f)
-                    .setDuration(65)
-                    .start(), 45);
-            }
-            if (synchronizedFeedback != null) synchronizedFeedback.run();
+            if (captureFeedback == null) return;
+            if (captureFeedbackFade != null) captureFeedbackFade.cancel();
+            captureFeedback.setAlpha(255);
+            captureFeedbackFade = ValueAnimator.ofInt(255, 0);
+            captureFeedbackFade.setStartDelay(45);
+            captureFeedbackFade.setDuration(65);
+            captureFeedbackFade.addUpdateListener(fade -> captureFeedback.setAlpha((int) fade.getAnimatedValue()));
+            captureFeedbackFade.start();
         });
     }
 
+    /** Switch JPEG/RAW from the quality toggle, rebinding now so the next shot is not slowed by it. */
+    JSObject applyRawMode(boolean enabled) {
+        rawMode = enabled;
+        if (active && (imageCapture != null || buffer != null) && boundRawMode != rawMode) bindStillUseCases();
+        return cameraState().put("rawCapture", boundRawCapture);
+    }
+
     JSObject setFlashEnabled(boolean enabled) {
+        if (flashEnabled == enabled) return cameraState();
+        boolean previous = flashEnabled;
         flashEnabled = enabled;
-        if (imageCapture != null) applyFlashMode(imageCapture, enabled);
+        if (active && (buffer != null || (imageCapture != null && camera != null && camera.getCameraInfo().hasFlashUnit()))) {
+            try {
+                bindStillUseCases();
+            } catch (RuntimeException error) {
+                flashEnabled = previous;
+                try { bindStillUseCases(); } catch (RuntimeException restoreError) { error.addSuppressed(restoreError); }
+                throw error;
+            }
+        }
         return cameraState();
     }
 
-    static void applyFlashMode(ImageCapture capture, boolean enabled) {
-        int mode = enabled ? ImageCapture.FLASH_MODE_ON : ImageCapture.FLASH_MODE_OFF;
-        if (capture.getFlashMode() != mode) capture.setFlashMode(mode);
-    }
+    /** TTL is a way of firing the same flash: no rebind needed. */
+    void setFlashTtl(boolean ttl) { flashTtl = ttl; }
 
     float setCropFactor(double factor) {
         cropFactor = Math.max(1f, (float)factor);
@@ -526,14 +1056,39 @@ final class KonoCameraController {
         capture(output,captureStartedFeedback,callback,false,"closest");
     }
 
-    void capture(File output, java.util.function.LongConsumer captureStartedFeedback, CaptureCallback callback, boolean defocus, String distance) {
+    void capture(File output, java.util.function.LongConsumer captureStartedFeedback, CaptureCallback original, boolean defocus, String distance) {
         long startedAt = SystemClock.elapsedRealtime();
+        // Pause metering only while this shot is being taken (not while photos develop: that took seconds
+        // per photo and froze exposure on its last spot during heavy shooting).
+        stillInFlightSince = startedAt;
+        CaptureCallback callback = (file, elapsed, error) -> {
+            stillInFlightSince = 0;
+            activity.runOnUiThread(() -> scheduleHighlightMetering(0));
+            original.complete(file, elapsed, error);
+        };
         // Resolve the use case and submit on the same thread as lifecycle binding.
         activity.runOnUiThread(() -> captureOnMain(output, captureStartedFeedback, callback, startedAt, defocus, distance));
     }
 
     private void captureOnMain(File output, java.util.function.LongConsumer captureStartedFeedback, CaptureCallback callback, long startedAt, boolean defocus, String distance) {
-        if (active && highestQuality != boundHighestQuality) {
+        KonoBufferEngine engine = buffer;
+        // A setting changed since the engine started (RAW, flash, 48 MP...): the rebind below restarts or leaves it.
+        if (engine != null && active && (!bufferEligible() || rawMode != boundRawMode)) engine = null;
+        if (engine != null && active) {
+            // Speed "Buffer" engine: the frame from the moment of the press, no camera request at the shutter.
+            long shutterWall = nextShutterWallMs;
+            nextShutterWallMs = 0;
+            engine.capture(output, shutterWall, captureRotation * 90, rawMode, capturedAt -> {
+                if (captureStartedFeedback != null) captureStartedFeedback.accept(capturedAt);
+                pulseCaptureFeedback();
+            }, (file, elapsed, error) -> callbackExecutor.execute(() -> callback.complete(file, elapsed, error)));
+            return;
+        }
+        // RAW binds the same (binned) stream whatever the JPEG quality, so a quality change alone must not
+        // trigger a slow rebind at the shutter.
+        boolean qualityChanged = highestQuality != boundHighestQuality || fullResolution != boundFullResolution;
+        if (active && (buffer != null || rawMode != boundRawMode || (qualityChanged && !(rawMode && boundRawCapture)))) {
+            android.util.Log.i("KonoShutter", "rebinding at shutter (raw " + boundRawMode + "->" + rawMode + ", quality changed " + qualityChanged + ")");
             try { bindStillUseCases(); }
             catch (Exception error) {
                 callbackExecutor.execute(() -> callback.complete(null, SystemClock.elapsedRealtime() - startedAt, error));
@@ -543,9 +1098,9 @@ final class KonoCameraController {
         if (defocus) {
             setFocusLock(distance, (focus,error) -> {
                 if(error != null || focus == null || !focus.optBoolean("customLensPositionSupported",false)) {
+                    // Fixed-focus lens (e.g. the selfie camera): take the photo anyway instead of failing it.
                     resetFocus();
-                    callbackExecutor.execute(() -> callback.complete(null,SystemClock.elapsedRealtime()-startedAt,
-                        error != null ? error : new IllegalStateException("This camera cannot deliberately defocus its lens")));
+                    takePictureOnMain(output,captureStartedFeedback,callback,startedAt);
                     return;
                 }
                 previewView.postDelayed(() -> takePictureOnMain(output,captureStartedFeedback,callback,startedAt),100);
@@ -563,14 +1118,199 @@ final class KonoCameraController {
             return;
         }
         if (capture.getTargetRotation() != captureRotation) capture.setTargetRotation(captureRotation);
-        applyFlashMode(capture, flashEnabled);
+        Camera shotCamera = camera;
+        if (!flashEnabled || shotCamera == null || !shotCamera.getCameraInfo().hasFlashUnit()) {
+            submitStill(capture, output, captureStartedFeedback, callback, startedAt);
+            return;
+        }
+
+        android.util.Log.i("KonoTTL", "flash shot, ttl=" + flashTtl);
+        if (flashTtl && ttlReady()) {
+            takeTtlPicture(shotCamera, capture, output, captureStartedFeedback, callback, startedAt);
+            return;
+        }
+
+        // Use the first confirmed lit frame, not a metering preflash or a buffered dark ZSL frame.
+        var control = shotCamera.getCameraControl();
+        ListenableFuture<Void> lit = control.enableTorch(true);
+        var mainExecutor = ContextCompat.getMainExecutor(activity);
+        boolean[] settled = {false};
+        Runnable finish = () -> {
+            if (settled[0]) return;
+            settled[0] = true;
+            CaptureCallback complete = (file, elapsed, error) -> mainExecutor.execute(() -> {
+                control.enableTorch(false);
+                callbackExecutor.execute(() -> callback.complete(file, elapsed, error));
+            });
+            try {
+                if (!active || capture != imageCapture) throw new IllegalStateException("Camera changed before exposure");
+                if (!lit.isDone()) throw new IllegalStateException("Flash did not turn on; no photo was taken");
+                lit.get();
+                submitStill(capture, output, captureStartedFeedback, complete, startedAt);
+            } catch (Exception error) {
+                complete.complete(null, SystemClock.elapsedRealtime() - startedAt, error);
+            }
+        };
+        previewView.postDelayed(finish, FLASH_READY_TIMEOUT_MS);
+        lit.addListener(() -> {
+            previewView.removeCallbacks(finish);
+            finish.run();
+        }, mainExecutor);
+    }
+
+    // ---- TTL flash: speed over accuracy ----
+    private static final long TTL_PREFLASH_MAX_MS = 260;
+    private static final float TTL_TARGET = 0.18f;   // mean linear luma (mid grey)
+    private static final float TTL_PEAK = 0.92f;      // keep the brightest 2% of the frame below clipping
+    private static final long TTL_SHUTTER_MAX_NS = 16_666_666L; // 1/60 s: the torch is continuous light
+    private static final float[] SRGB_TO_LINEAR = new float[256];
+    static {
+        for (int i = 0; i < 256; i++) {
+            double c = i / 255.0;
+            SRGB_TO_LINEAR[i] = (float) (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+        }
+    }
+
+    private boolean ttlReady() {
+        TextureView texture = findPreviewTexture(previewView);
+        boolean ready = manualExposureCapable && manualIsoRange != null && manualExposureTimeRange != null
+            && autoExposureNs > 0 && autoIso > 0 && texture != null && texture.isAvailable();
+        if (!ready) android.util.Log.w("KonoTTL", "not ready, plain flash: manual=" + manualExposureCapable
+            + " auto=" + autoExposureNs + "/" + autoIso + " texture=" + (texture != null && texture.isAvailable()));
+        return ready;
+    }
+
+    /** {mean, 98th percentile} of linear luma over the 48x36 preview read-back; null when it can't be read. */
+    private float[] previewLinearStats() {
+        TextureView texture = findPreviewTexture(previewView);
+        if (texture == null || !texture.isAvailable()) return null;
+        if (meteringBitmap == null) meteringBitmap = Bitmap.createBitmap(
+            KonoHighlightMetering.WIDTH, KonoHighlightMetering.HEIGHT, Bitmap.Config.ARGB_8888);
+        if (texture.getBitmap(meteringBitmap) == null) return null;
+        int[] px = new int[KonoHighlightMetering.WIDTH * KonoHighlightMetering.HEIGHT];
+        meteringBitmap.getPixels(px, 0, KonoHighlightMetering.WIDTH, 0, 0, KonoHighlightMetering.WIDTH, KonoHighlightMetering.HEIGHT);
+        int[] hist = new int[256];
+        double sum = 0;
+        for (int c : px) {
+            float y = 0.2126f * SRGB_TO_LINEAR[(c >> 16) & 255] + 0.7152f * SRGB_TO_LINEAR[(c >> 8) & 255]
+                + 0.0722f * SRGB_TO_LINEAR[c & 255];
+            sum += y;
+            hist[Math.min(255, (int) (y * 255f + 0.5f))]++;
+        }
+        int limit = Math.round(px.length * 0.98f), seen = 0, p98 = 255;
+        for (int i = 0; i < 256; i++) { seen += hist[i]; if (seen >= limit) { p98 = i; break; } }
+        return new float[] {(float) (sum / px.length), Math.max(1, p98) / 255f};
+    }
+
+    /**
+     * Through-the-lens flash, built for speed: meter the ambient preview, lock AE, light the torch and meter the
+     * first lit preview frames, then expose the shot so ambient + flash lands on mid grey without clipping the
+     * nearest subject. No AE precapture sequence (that costs ~1 s on this phone). Any failure falls back to the
+     * plain torch shot at auto exposure.
+     */
+    private void takeTtlPicture(Camera shotCamera, ImageCapture capture, File output,
+            java.util.function.LongConsumer captureStartedFeedback, CaptureCallback callback, long startedAt) {
+        var control = shotCamera.getCameraControl();
+        float[] ambient = previewLinearStats();
+        final long t0 = autoExposureNs;
+        final int iso0 = autoIso;
+        if (ambient == null) { fallbackTorchShot(shotCamera, capture, output, captureStartedFeedback, callback, startedAt, "no preview"); return; }
+        ttlAeLock = true;
+        applyCamera2Options();
+        long preflashAt = SystemClock.elapsedRealtime();
+        long[] torchAt = {0};
+        control.enableTorch(true).addListener(() -> torchAt[0] = SystemClock.elapsedRealtime() - preflashAt,
+            ContextCompat.getMainExecutor(activity));
+        float[][] best = {null};
+        final int[] litSamples = {0};
+        Runnable poll = new Runnable() {
+            @Override public void run() {
+                if (!active || capture != imageCapture || camera != shotCamera) {
+                    endTtl(control);
+                    callbackExecutor.execute(() -> callback.complete(null, SystemClock.elapsedRealtime() - startedAt,
+                        new IllegalStateException("Camera changed before exposure")));
+                    return;
+                }
+                float[] lit = previewLinearStats();
+                long waited = SystemClock.elapsedRealtime() - preflashAt;
+                if (lit != null && lit[0] > ambient[0] * 1.04f + 0.002f) {
+                    if (best[0] == null || lit[0] >= best[0][0]) best[0] = lit;
+                    litSamples[0]++;
+                }
+                // Two lit samples (the torch ramps over a frame) or the time budget: whatever comes first.
+                boolean clearlyLit = best[0] != null && best[0][0] > ambient[0] * 1.3f + 0.01f;
+                if (!clearlyLit && litSamples[0] < 2 && waited < TTL_PREFLASH_MAX_MS) { previewView.postDelayed(this, 12); return; }
+                float[] flash = best[0] != null ? best[0] : (lit != null ? lit : ambient);
+                // Linear: the shot scales ambient and torch light alike, so one gain fixes both.
+                double gain = Math.min(TTL_TARGET / Math.max(1e-4, flash[0]), TTL_PEAK / Math.max(1e-3, flash[1]));
+                gain = Math.max(1.0 / 64, Math.min(64, gain));
+                double product = (double) t0 * iso0 * gain;
+                int isoMin = manualIsoRange.getLower(), isoMax = manualIsoRange.getUpper();
+                long tMin = manualExposureTimeRange.getLower();
+                // Short shutter first (hand shake), then ISO; only past max ISO does the shutter lengthen.
+                long time = Math.max(tMin, Math.min(TTL_SHUTTER_MAX_NS, t0));
+                int iso = (int) Math.round(product / time);
+                if (iso > isoMax) { iso = isoMax; time = Math.min(66_666_666L, Math.round(product / iso)); }
+                if (iso < isoMin) { iso = isoMin; time = Math.max(tMin, Math.round(product / iso)); }
+                ttlExposureNs = time;
+                ttlIso = iso;
+                android.util.Log.i("KonoTTL", String.format(java.util.Locale.ROOT,
+                    "ambient %.3f/%.3f lit %.3f/%.3f (%d lit, %dms, torch ack %dms) gain %.2f  t0=%.2fms iso0=%d -> %.2fms iso %d",
+                    ambient[0], ambient[1], flash[0], flash[1], litSamples[0], waited, torchAt[0], gain, t0 / 1e6, iso0, time / 1e6, iso));
+                ttlAeLock = false;
+                applyCamera2Options();
+                final long submitAt = SystemClock.elapsedRealtime();
+                Runnable shoot = () -> {
+                    CaptureCallback done = (file, elapsed, error) -> ContextCompat.getMainExecutor(activity).execute(() -> {
+                        endTtl(control);
+                        callbackExecutor.execute(() -> callback.complete(file, elapsed, error));
+                    });
+                    try {
+                        if (!active || capture != imageCapture) throw new IllegalStateException("Camera changed before exposure");
+                        submitStill(capture, output, ms -> {
+                            android.util.Log.i("KonoTTL", "exposed " + (SystemClock.elapsedRealtime() - submitAt) + "ms after submit");
+                            if (captureStartedFeedback != null) captureStartedFeedback.accept(ms);
+                        }, done, startedAt);
+                    } catch (Exception error) {
+                        done.complete(null, SystemClock.elapsedRealtime() - startedAt, error);
+                    }
+                };
+                // Don't wait for the options future (it resolves frames later): the still request is built from
+                // the options already set, so firing now saves ~4 frames.
+                shoot.run();
+            }
+        };
+        previewView.postDelayed(poll, 30);
+    }
+
+    private void endTtl(androidx.camera.core.CameraControl control) {
+        ttlAeLock = false;
+        ttlExposureNs = 0;
+        ttlIso = 0;
+        applyCamera2Options();
+        control.enableTorch(false);
+    }
+
+    private void fallbackTorchShot(Camera shotCamera, ImageCapture capture, File output,
+            java.util.function.LongConsumer captureStartedFeedback, CaptureCallback callback, long startedAt, String why) {
+        android.util.Log.w("KonoTTL", "fallback to torch flash: " + why);
+        boolean ttl = flashTtl;
+        flashTtl = false;
+        try { takePictureOnMain(output, captureStartedFeedback, callback, startedAt); } finally { flashTtl = ttl; }
+    }
+
+    private void submitStill(ImageCapture capture, File output, java.util.function.LongConsumer captureStartedFeedback, CaptureCallback callback, long startedAt) {
+        if (boundRawCapture && capture.getOutputFormat() == ImageCapture.OUTPUT_FORMAT_RAW_JPEG) {
+            submitRawStill(capture, output, captureStartedFeedback, callback, startedAt);
+            return;
+        }
         ImageCapture.OutputFileOptions options = new ImageCapture.OutputFileOptions.Builder(output).build();
         capture.takePicture(options, cameraExecutor, new ImageCapture.OnImageSavedCallback() {
             @Override
             public void onCaptureStarted() {
                 long capturedAt = System.currentTimeMillis();
                 if (captureStartedFeedback != null) captureStartedFeedback.accept(capturedAt);
-                pulseCaptureFeedback(null);
+                pulseCaptureFeedback();
             }
 
             @Override
@@ -584,6 +1324,58 @@ final class KonoCameraController {
                 callbackExecutor.execute(() -> callback.complete(null, SystemClock.elapsedRealtime() - startedAt, error));
             }
         });
+    }
+
+    /** RAW+JPEG: one exposure, two files. The callback fires once per file, so finish after both (or the first error). */
+    private void submitRawStill(ImageCapture capture, File output, java.util.function.LongConsumer captureStartedFeedback, CaptureCallback callback, long startedAt) {
+        File dng = KonoRawDeveloper.dngFor(output);
+        // The shot is durable once the JPEG is saved; the 24 MB DNG may still be writing. The developer waits for it.
+        KonoRawDeveloper.expectDng(dng);
+        capture.takePicture(
+            new ImageCapture.OutputFileOptions.Builder(dng).build(),
+            new ImageCapture.OutputFileOptions.Builder(output).build(),
+            cameraExecutor, new ImageCapture.OnImageSavedCallback() {
+                private int saved;
+                private boolean started, finished;
+
+                @Override
+                public void onCaptureStarted() {
+                    if (started) return;
+                    started = true;
+                    long capturedAt = System.currentTimeMillis();
+                    if (captureStartedFeedback != null) captureStartedFeedback.accept(capturedAt);
+                    pulseCaptureFeedback();
+                }
+
+                @Override
+                public void onImageSaved(@NonNull ImageCapture.OutputFileResults result) {
+                    android.net.Uri uri = result.getSavedUri();
+                    if (uri == null) {
+                        // Unknown which file this is: fall back to waiting for both.
+                        if (++saved < 2) return;
+                        KonoRawDeveloper.dngReady(dng);
+                    } else if (dng.getName().equals(uri.getLastPathSegment())
+                            || (uri.getPath() != null && uri.getPath().endsWith(".dng"))) {
+                        android.util.Log.i("KonoShutter", "dng saved +" + (SystemClock.elapsedRealtime() - startedAt) + " ms");
+                        KonoRawDeveloper.dngReady(dng);
+                        return;
+                    }
+                    android.util.Log.i("KonoShutter", "jpeg saved +" + (SystemClock.elapsedRealtime() - startedAt) + " ms");
+                    if (finished) return;
+                    finished = true;
+                    callbackExecutor.execute(() -> callback.complete(output, SystemClock.elapsedRealtime() - startedAt, null));
+                }
+
+                @Override
+                public void onError(@NonNull ImageCaptureException error) {
+                    KonoRawDeveloper.dngReady(dng);
+                    dng.delete();
+                    if (finished) return;
+                    finished = true;
+                    if (output.exists()) output.delete();
+                    callbackExecutor.execute(() -> callback.complete(null, SystemClock.elapsedRealtime() - startedAt, error));
+                }
+            });
     }
 
     void capturePreviewFrame(FrameCallback callback) {
@@ -620,29 +1412,19 @@ final class KonoCameraController {
 
     // The bridge requests RECORD_AUDIO and only passes audio=true once it is granted.
     @android.annotation.SuppressLint("MissingPermission")
-    void startVideoRecording(File output, boolean audio, StateCallback callback) {
+    void startVideoRecording(File output, boolean audio, double aspect, StateCallback callback) {
         activity.runOnUiThread(() -> {
             if (!active || !startRequested || cameraProvider == null || activeVideoRecording != null) {
                 callback.complete(null, new IllegalStateException("Camera is not ready for video"));
                 return;
             }
             try {
-                cameraProvider.unbindAll();
-                preview = new Preview.Builder().setTargetRotation(PREVIEW_ROTATION)
-                    .setTargetAspectRatio(androidx.camera.core.AspectRatio.RATIO_16_9).build();
-                Recorder recorder = new Recorder.Builder()
-                    .setTargetVideoEncodingBitRate(16_000_000)
-                    .setQualitySelector(QualitySelector.fromOrderedList(
-                        java.util.List.of(Quality.FHD,Quality.HD,Quality.SD),
-                        FallbackStrategy.lowerQualityOrHigherThan(Quality.SD)
-                    ))
-                    .build();
-                videoCapture = new VideoCapture.Builder<>(recorder)
-                    .setTargetFrameRate(new android.util.Range<>(30,30))
-                    .setMirrorMode(androidx.camera.core.MirrorMode.MIRROR_MODE_ON_FRONT_ONLY).build();
-                videoCapture.setTargetRotation(captureRotation);
-                preview.setSurfaceProvider(previewView.getSurfaceProvider());
-                camera = cameraProvider.bindToLifecycle((LifecycleOwner)activity, selector(), preview, videoCapture);
+                Recorder recorder = bindVideoForAspect(aspect);
+                resetManualExposureState();
+                manualExposureCapable = false; // video keeps auto exposure; -4/-5 use the dimmed fallback
+                applyCamera2Options();
+                applyHighlightExposureBias();
+                applyPreviewMonochrome();
                 applyZoom();
                 if(camera.getCameraInfo().hasFlashUnit())camera.getCameraControl().enableTorch(flashEnabled);
 
@@ -668,6 +1450,62 @@ final class KonoCameraController {
                 callback.complete(null, error);
             }
         });
+    }
+
+    private Recorder bindVideoForAspect(double aspect) {
+        if (Double.isFinite(aspect) && aspect >= 1 && aspect < 1.6) {
+            try {
+                return bindVideoUseCases(androidx.camera.core.AspectRatio.RATIO_4_3, true);
+            } catch (IllegalArgumentException unsupported) {
+                android.util.Log.i("KonoVideo", "4:3 recording unavailable; cropping the wide recording instead");
+            }
+        }
+        return bindVideoUseCases(androidx.camera.core.AspectRatio.RATIO_16_9, false);
+    }
+
+    private Recorder bindVideoUseCases(int aspect, boolean forceAspect) {
+        stopBuffer(); // video is CameraX only; the Buffer engine must release the camera first
+        cameraProvider.unbindAll();
+        imageCapture = null;
+        preview = new Preview.Builder().setTargetRotation(PREVIEW_ROTATION)
+            .setTargetAspectRatio(aspect).build();
+        Recorder.Builder builder = new Recorder.Builder()
+            .setTargetVideoEncodingBitRate(16_000_000)
+            .setQualitySelector(QualitySelector.fromOrderedList(
+                java.util.List.of(Quality.FHD,Quality.HD,Quality.SD),
+                FallbackStrategy.lowerQualityOrHigherThan(Quality.SD)
+            ));
+        if (forceAspect) builder.setAspectRatio(aspect);
+        Recorder recorder = builder.build();
+        videoCapture = new VideoCapture.Builder<>(recorder)
+            .setTargetFrameRate(new android.util.Range<>(30,30))
+            .setMirrorMode(androidx.camera.core.MirrorMode.MIRROR_MODE_ON_FRONT_ONLY).build();
+        videoCapture.setTargetRotation(captureRotation);
+        preview.setSurfaceProvider(previewView.getSurfaceProvider());
+        camera = cameraProvider.bindToLifecycle((LifecycleOwner)activity, selector(), preview, videoCapture);
+        return recorder;
+    }
+
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    private void lockVideoExposure() {
+        if (camera == null) return;
+        try {
+            videoExposureLocked = Boolean.TRUE.equals(Camera2CameraInfo.from(camera.getCameraInfo())
+                .getCameraCharacteristic(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE));
+            if (!videoExposureLocked) return;
+            ListenableFuture<Void> lock = applyCamera2Options();
+            lock.addListener(() -> {
+                try {
+                    lock.get();
+                    android.util.Log.i("KonoVideo", "Recording exposure locked");
+                } catch (Exception error) {
+                    android.util.Log.w("KonoVideo", "Could not lock recording exposure", error);
+                }
+            }, ContextCompat.getMainExecutor(activity));
+        } catch (RuntimeException error) {
+            videoExposureLocked = false;
+            android.util.Log.w("KonoVideo", "Recording exposure lock unavailable", error);
+        }
     }
 
     void pauseVideoRecording(boolean paused, StateCallback callback) {
@@ -699,6 +1537,7 @@ final class KonoCameraController {
 
     private void handleVideoRecordEvent(VideoRecordEvent event) {
         if(event instanceof VideoRecordEvent.Start && pendingVideoStartCallback!=null) {
+            lockVideoExposure();
             StateCallback callback=pendingVideoStartCallback;pendingVideoStartCallback=null;
             callback.complete(cameraState().put("recording",true).put("quality","FHD"),null);
         }
@@ -715,6 +1554,7 @@ final class KonoCameraController {
             callback.complete(null,new IllegalStateException("Recording could not start: "+finalized.getError()));
         }
         activeVideoRecording = null;
+        videoExposureLocked = false;
         finalizedVideoDurationMs = Math.max(
             0,
             finalized.getRecordingStats().getRecordedDurationNanos() / 1_000_000L
@@ -777,12 +1617,11 @@ final class KonoCameraController {
             Float maximumDiopters = Camera2CameraInfo.from(camera.getCameraInfo())
                 .getCameraCharacteristic(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE);
             if (maximumDiopters != null && maximumDiopters > 0f) {
-                float targetDiopters = "far".equals(distance) ? 0f : maximumDiopters;
-                CaptureRequestOptions options = new CaptureRequestOptions.Builder()
-                    .setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
-                    .setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, targetDiopters)
-                    .build();
-                ListenableFuture<Void> future = Camera2CameraControl.from(camera.getCameraControl()).setCaptureRequestOptions(options);
+                // snap: ~1.4 m (SNAP_FOCUS), Ricoh-style snap focus; far: infinity; else the closest focus.
+                float targetDiopters = "far".equals(distance) ? 0f
+                    : "snap".equals(distance) ? Math.min(SNAP_FOCUS, maximumDiopters) : maximumDiopters;
+                focusLockDiopters = targetDiopters;
+                ListenableFuture<Void> future = applyCamera2Options();
                 future.addListener(() -> {
                     try {
                         future.get();
@@ -817,12 +1656,13 @@ final class KonoCameraController {
         activity.runOnUiThread(() -> {
             if (camera == null) return;
             if (customFocusLocked) {
-                Camera2CameraControl.from(camera.getCameraControl()).clearCaptureRequestOptions();
+                focusLockDiopters = -1f;
+                applyCamera2Options();
                 customFocusLocked = false;
             }
             camera.getCameraControl().cancelFocusAndMetering();
             lastMeteringCell = -2;
-            scheduleHighlightMetering();
+            scheduleHighlightMetering(0);
         });
     }
 
@@ -873,31 +1713,270 @@ final class KonoCameraController {
         }, ContextCompat.getMainExecutor(activity));
     }
 
+    // ---- Speed "Buffer" engine (Camera2 frame ring, KonoBufferEngine) ----------------------------------------
+    private KonoBufferEngine buffer;
+    private volatile boolean bufferWanted;
+    private boolean bufferFailed; // this camera session fell back to CameraX; cleared on the next start()
+    private volatile long nextShutterWallMs;
+    private java.util.function.Consumer<String> bufferFallbackListener;
+
+    void setBufferFallbackListener(java.util.function.Consumer<String> listener) { bufferFallbackListener = listener; }
+
+    /** Press time (wall clock, from JS) of the shot about to be requested, so Buffer picks that moment's frame. */
+    void setNextShutterWallMs(long wallMs) { nextShutterWallMs = wallMs; }
+
+    boolean bufferEngineActive() { return buffer != null; }
+
+    /** Speed mode with engine "buffer": use the Camera2 frame ring for stills whenever the shot allows it. */
+    void setBufferEngineWanted(boolean wanted) {
+        activity.runOnUiThread(() -> {
+            if (bufferWanted == wanted) return;
+            bufferWanted = wanted;
+            if (wanted) bufferFailed = false;
+            if (active && startRequested && cameraProvider != null && activeVideoRecording == null && !videoPreview) {
+                try { bindStillUseCases(); } catch (Exception error) { android.util.Log.e(KonoBufferEngine.TAG, "switch failed", error); }
+            }
+        });
+    }
+
+    void armBuffer() {
+        KonoBufferEngine engine = buffer;
+        if (engine != null) engine.arm();
+    }
+
+    private boolean bufferEligible() {
+        return bufferWanted && !bufferFailed && !"user".equals(facingMode) && !flashEnabled && !fullResolution
+            && !videoPreview && activeVideoRecording == null && !"force".equals(systemProperty("debug.kono.speedengine-off"));
+    }
+
+    private static String systemProperty(String key) {
+        try {
+            return String.valueOf(Class.forName("android.os.SystemProperties").getMethod("get", String.class).invoke(null, key));
+        } catch (Exception ignored) { return ""; }
+    }
+
+    private void startBuffer() {
+        ensurePreviewHost();
+        KonoBufferEngine engine = new KonoBufferEngine(activity, new KonoBufferEngine.Listener() {
+            @Override public void onStreaming() { }
+            @Override public void onFailure(String reason, Exception error) {
+                activity.runOnUiThread(() -> fallBackFromBuffer(reason));
+            }
+        }, exposureResultCallback);
+        buffer = engine;
+        ViewGroup.LayoutParams params = previewView.getLayoutParams();
+        previewShell.addView(engine.view, 1, params instanceof FrameLayout.LayoutParams
+            ? new FrameLayout.LayoutParams((FrameLayout.LayoutParams) params)
+            : new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        previewView.setVisibility(View.INVISIBLE);
+        boundRawMode = rawMode;
+        boundRawCapture = rawMode;
+        boundHighestQuality = highestQuality;
+        boundFullResolution = fullResolution;
+        lastMeteringCell = -2;
+        resetManualExposureState();
+        applyPreviewMonochrome();
+        if ("broken".equals(systemProperty("debug.kono.speedengine"))) {
+            previewView.post(() -> fallBackFromBuffer("forced by debug.kono.speedengine=broken"));
+            return;
+        }
+        float diopters = focusLockDiopters >= 0f ? focusLockDiopters : -1f;
+        engine.open(rawMode, cropFactor, diopters >= 0f ? Float.valueOf(diopters) : null, wantedExposureEv());
+        android.util.Log.i(KonoBufferEngine.TAG, "Speed buffer engine started (raw " + rawMode + ")");
+    }
+
+    private void stopBuffer() {
+        KonoBufferEngine engine = buffer;
+        if (engine == null) return;
+        buffer = null;
+        engine.close();
+        if (previewShell != null) previewShell.removeView(engine.view);
+        if (previewView != null) previewView.setVisibility(View.VISIBLE);
+    }
+
+    private void pushBufferControls() {
+        KonoBufferEngine engine = buffer;
+        if (engine == null) return;
+        float diopters = focusLockDiopters >= 0f ? focusLockDiopters : standingDiopters();
+        engine.setControls(cropFactor, diopters >= 0f ? Float.valueOf(diopters) : null, wantedExposureEv());
+    }
+
+    /** Any engine failure: CameraX for the rest of this camera session, and tell the app once. */
+    private void fallBackFromBuffer(String reason) {
+        if (buffer == null) return;
+        android.util.Log.w(KonoBufferEngine.TAG, "falling back to CameraX: " + reason);
+        bufferFailed = true;
+        stopBuffer();
+        if (active && startRequested && cameraProvider != null) {
+            try { bindStillUseCases(); } catch (Exception error) { android.util.Log.e(KonoBufferEngine.TAG, "CameraX rebind failed", error); }
+        }
+        if (bufferFallbackListener != null) bufferFallbackListener.accept(reason);
+    }
+
+    /**
+     * RAW: MAXIMIZE_QUALITY made CameraX wait for 3A to settle (up to ~1 s) before every exposure.
+     * MINIMIZE_LATENCY exposes at once. `adb shell setprop debug.kono.rawmode quality` restores the old mode.
+     */
+    static int rawCaptureMode() {
+        String mode = "";
+        try {
+            mode = String.valueOf(Class.forName("android.os.SystemProperties")
+                .getMethod("get", String.class).invoke(null, "debug.kono.rawmode"));
+        } catch (Exception ignored) { }
+        android.util.Log.i("KonoShutter", "raw capture mode " + ("quality".equals(mode) ? "quality" : "latency"));
+        return "quality".equals(mode) ? ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY : ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY;
+    }
+
     @OptIn(markerClass = ExperimentalZeroShutterLag.class)
+    static int stillCaptureMode(boolean highestQuality, boolean fastFlash) {
+        if (fastFlash) return ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY;
+        return highestQuality ? ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY : ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG;
+    }
+
+    @OptIn(markerClass = ExperimentalZeroShutterLag.class)
+    private void bindStillUseCasesWithoutBuffer() {
+        boolean wanted = bufferWanted;
+        bufferWanted = false;
+        try { bindStillUseCases(); } finally { bufferWanted = wanted; }
+    }
+
     private void bindStillUseCases() {
         if (cameraProvider == null) throw new IllegalStateException("Camera provider is unavailable");
+        if (bufferEligible()) {
+            if (buffer != null && boundRawMode == rawMode) { pushBufferControls(); return; }
+            cameraProvider.unbindAll();
+            camera = null;
+            imageCapture = null;
+            stopBuffer();
+            startBuffer();
+            return;
+        }
+        stopBuffer();
         cameraProvider.unbindAll();
-        preview = new Preview.Builder().setTargetRotation(PREVIEW_ROTATION).build();
+        // Live view and photo must see the same sensor area: pin both to 4:3, otherwise a device may pick a
+        // differently shaped stream for one of them and the saved photo loses part of what was framed.
+        Preview.Builder previewBuilder = new Preview.Builder().setTargetRotation(PREVIEW_ROTATION)
+            .setResolutionSelector(new ResolutionSelector.Builder()
+                .setAspectRatioStrategy(androidx.camera.core.resolutionselector.AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY).build());
+        attachExposureResultCallback(previewBuilder);
+        preview = previewBuilder.build();
+        boolean fastFlash = flashEnabled && cameraProvider.getCameraInfo(selector()).hasFlashUnit();
+        boolean useRaw = rawMode && supportsRawJpeg();
         ImageCapture.Builder captureBuilder = new ImageCapture.Builder()
-            .setCaptureMode(highestQuality ? ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY : ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG)
+            .setCaptureMode(useRaw && !fastFlash ? rawCaptureMode() : stillCaptureMode(highestQuality, fastFlash))
             .setJpegQuality(highestQuality ? 100 : 96)
             .setTargetRotation(captureRotation)
-            .setFlashMode(flashEnabled ? ImageCapture.FLASH_MODE_ON : ImageCapture.FLASH_MODE_OFF);
-        if (highestQuality) captureBuilder.setResolutionSelector(new ResolutionSelector.Builder()
+            .setFlashMode(ImageCapture.FLASH_MODE_OFF);
+        ResolutionSelector.Builder captureResolution = new ResolutionSelector.Builder()
+            .setAspectRatioStrategy(androidx.camera.core.resolutionselector.AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY);
+        // RAW+JPEG keeps the default (sensor-binned) size: the RAW stream and a 48 MP JPEG don't fit one session.
+        if (useRaw) captureBuilder.setOutputFormat(ImageCapture.OUTPUT_FORMAT_RAW_JPEG);
+        else if (highestQuality || fullResolution) captureResolution
             .setAllowedResolutionMode(ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE)
-            .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY).build());
+            .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY);
+        captureBuilder.setResolutionSelector(captureResolution.build());
         imageCapture = captureBuilder.build();
         imageAnalysis = null;
         analysisBinding = false;
         preview.setSurfaceProvider(previewView.getSurfaceProvider());
         camera = cameraProvider.bindToLifecycle((LifecycleOwner)activity, selector(), preview, imageCapture);
         boundHighestQuality = highestQuality;
+        boundFullResolution = fullResolution;
+        boundRawMode = rawMode;
+        boundRawCapture = useRaw;
         applyZoom();
         lastMeteringCell = -2;
+        resetManualExposureState();
+        readManualExposureSupport();
+        applyCamera2Options(); // drop options left on this camera by an earlier binding
         applyHighlightExposureBias();
     }
 
+    private boolean supportsRawJpeg() {
+        try {
+            return ImageCapture.getImageCaptureCapabilities(cameraProvider.getCameraInfo(selector()))
+                .getSupportedOutputFormats().contains(ImageCapture.OUTPUT_FORMAT_RAW_JPEG);
+        } catch (RuntimeException error) {
+            return false;
+        }
+    }
+
+    // TEMP-RAWTEST: unedited comparison at one locked exposure. Shot 1: the 48 MP JPEG stream KONO uses.
+    // Shot 2: RAW+JPEG (sensor-binned 12 MP). Files go straight from CameraX to disk; then the normal binding returns.
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    void captureRawTest(File dir, java.util.function.Consumer<String> done) {
+        final long ns = settledExposureNs > 0 ? settledExposureNs : 30_000_000L;
+        final int iso = settledIso > 0 ? settledIso : 443;
+        final long stamp = System.currentTimeMillis();
+        final String info = "exposureNs=" + ns + " iso=" + iso + " stamp=" + stamp;
+        java.util.function.Consumer<String> restore = message -> activity.runOnUiThread(() -> {
+            try { bindStillUseCases(); done.accept(message + " " + info); }
+            catch (Exception e) { done.accept(message + " " + info + "; rebind failed " + e); }
+        });
+        activity.runOnUiThread(() -> {
+            try {
+                ImageCapture.Builder jpegBuilder = new ImageCapture.Builder()
+                    .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY).setJpegQuality(100)
+                    .setTargetRotation(captureRotation)
+                    .setResolutionSelector(new ResolutionSelector.Builder()
+                        .setAspectRatioStrategy(androidx.camera.core.resolutionselector.AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
+                        .setAllowedResolutionMode(ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE)
+                        .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY).build());
+                lockExposure(new Camera2Interop.Extender<>(jpegBuilder), ns, iso);
+                ImageCapture jpeg48 = jpegBuilder.build();
+                cameraProvider.unbindAll();
+                preview.setSurfaceProvider(previewView.getSurfaceProvider());
+                camera = cameraProvider.bindToLifecycle((LifecycleOwner)activity, selector(), preview, jpeg48);
+                applyZoom();
+                previewView.postDelayed(() -> jpeg48.takePicture(
+                    new ImageCapture.OutputFileOptions.Builder(new File(dir, "u1-48mp-" + stamp + ".jpg")).build(),
+                    cameraExecutor, new ImageCapture.OnImageSavedCallback() {
+                        @Override public void onImageSaved(@NonNull ImageCapture.OutputFileResults r) { activity.runOnUiThread(() -> shootRaw(dir, stamp, ns, iso, restore)); }
+                        @Override public void onError(@NonNull ImageCaptureException e) { restore.accept("error 48mp " + e.getMessage()); }
+                    }), 1500);
+            } catch (Exception error) { restore.accept("error " + error); }
+        });
+    }
+
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    private void shootRaw(File dir, long stamp, long ns, int iso, java.util.function.Consumer<String> restore) {
+        try {
+            java.util.Set<Integer> formats = ImageCapture.getImageCaptureCapabilities(cameraProvider.getCameraInfo(selector())).getSupportedOutputFormats();
+            if (!formats.contains(ImageCapture.OUTPUT_FORMAT_RAW_JPEG)) { restore.accept("raw unsupported " + formats); return; }
+            ImageCapture.Builder rawBuilder = new ImageCapture.Builder()
+                .setOutputFormat(ImageCapture.OUTPUT_FORMAT_RAW_JPEG).setJpegQuality(100).setTargetRotation(captureRotation);
+            lockExposure(new Camera2Interop.Extender<>(rawBuilder), ns, iso);
+            ImageCapture raw = rawBuilder.build();
+            cameraProvider.unbindAll();
+            preview.setSurfaceProvider(previewView.getSurfaceProvider());
+            camera = cameraProvider.bindToLifecycle((LifecycleOwner)activity, selector(), preview, raw);
+            applyZoom();
+            previewView.postDelayed(() -> raw.takePicture(
+                new ImageCapture.OutputFileOptions.Builder(new File(dir, "u3-raw-" + stamp + ".dng")).build(),
+                new ImageCapture.OutputFileOptions.Builder(new File(dir, "u4-phone12-" + stamp + ".jpg")).build(),
+                cameraExecutor, new ImageCapture.OnImageSavedCallback() {
+                    private int saved;
+                    // Called once per output: rebinding after the first one cuts the DNG short.
+                    @Override public void onImageSaved(@NonNull ImageCapture.OutputFileResults r) { if (++saved == 2) restore.accept("ok"); }
+                    @Override public void onError(@NonNull ImageCaptureException e) { restore.accept("error raw " + e.getMessage()); }
+                }), 1500);
+        } catch (Exception error) { restore.accept("error raw " + error); }
+    }
+
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    private static void lockExposure(Camera2Interop.Extender<?> extender, long ns, int iso) {
+        extender.setCaptureRequestOption(android.hardware.camera2.CaptureRequest.CONTROL_AE_MODE, android.hardware.camera2.CaptureRequest.CONTROL_AE_MODE_OFF)
+            .setCaptureRequestOption(android.hardware.camera2.CaptureRequest.SENSOR_EXPOSURE_TIME, ns)
+            .setCaptureRequestOption(android.hardware.camera2.CaptureRequest.SENSOR_SENSITIVITY, iso)
+            .setCaptureRequestOption(android.hardware.camera2.CaptureRequest.SENSOR_FRAME_DURATION, Math.max(ns, 33_333_333L));
+    }
+
     private void bindAnalysisUseCase() {
+        if (buffer != null) {
+            // GIF / moving frames need CameraX's analysis stream: hand the camera back for them.
+            stopBuffer();
+            try { bindStillUseCasesWithoutBuffer(); } catch (Exception error) { android.util.Log.e(KonoBufferEngine.TAG, "CameraX bind for frames failed", error); }
+        }
         FrameCallback failedFrame = null;
         Exception bindError = null;
         try {
@@ -978,6 +2057,7 @@ final class KonoCameraController {
         if (abandonedFrame != null) {
             callbackExecutor.execute(() -> abandonedFrame.complete(null, "portrait", new IllegalStateException("Camera stopped before the video frame arrived")));
         }
+        stopBuffer();
         if (cameraProvider != null) cameraProvider.unbindAll();
         camera = null;
         preview = null;
@@ -986,9 +2066,16 @@ final class KonoCameraController {
         videoCapture = null;
         analysisBinding = false;
         customFocusLocked = false;
+        resetManualExposureState();
+    }
+
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    private void attachExposureResultCallback(Preview.Builder builder) {
+        new Camera2Interop.Extender<>(builder).setSessionCaptureCallback(exposureResultCallback);
     }
 
     private void applyZoom() {
+        if (buffer != null) { pushBufferControls(); return; }
         if (camera == null) return;
         Float max = camera.getCameraInfo().getZoomState().getValue() == null ? null : camera.getCameraInfo().getZoomState().getValue().getMaxZoomRatio();
         camera.getCameraControl().setZoomRatio(Math.min(cropFactor, max == null ? cropFactor : max));
@@ -1014,6 +2101,11 @@ final class KonoCameraController {
         previewView.setImplementationMode(PreviewView.ImplementationMode.COMPATIBLE);
         previewView.setScaleType(PreviewView.ScaleType.FILL_CENTER);
         previewView.setBackgroundColor(Color.BLACK);
+        // FILL_CENTER scales the camera surface past the view; the shell does not clip children,
+        // so without this the full 4:3 frame shows through whatever ratio the view is sized to.
+        previewView.setOutlineProvider(android.view.ViewOutlineProvider.BOUNDS);
+        previewView.setClipToOutline(true);
+        previewView.setClipChildren(true);
         applyPreviewMonochrome();
         previewShell.addView(previewView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -1022,10 +2114,10 @@ final class KonoCameraController {
         flashView.setAlpha(0f);
         previewShell.addView(flashView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        captureFeedbackView = new View(activity);
-        captureFeedbackView.setBackgroundColor(Color.BLACK);
-        captureFeedbackView.setAlpha(0f);
-        previewShell.addView(captureFeedbackView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        captureFeedback = new ColorDrawable(Color.BLACK);
+        captureFeedback.setAlpha(0);
+        previewView.setForegroundGravity(Gravity.FILL);
+        previewView.setForeground(captureFeedback);
 
         overlayView = new ImageView(activity);
         overlayView.setScaleType(ImageView.ScaleType.FIT_CENTER);
@@ -1055,10 +2147,14 @@ final class KonoCameraController {
             shell = new Rect(0, 0, webView.getWidth(), webView.getHeight());
         }
         CoordinatorLayout.LayoutParams shellParams = new CoordinatorLayout.LayoutParams(Math.max(1, shell.width), Math.max(1, shell.height));
-        if (expandedPreview) {
+        // The DOM already lays out the still viewfinder and button rail in the same space.
+        if (expandedPreview && (!edgeAlignedPreview || previewRect == null || shellRect == null)) {
             shell = new Rect(0, 0, webView.getWidth(), webView.getHeight());
             preview = new Rect(0, 0, shell.width, shell.height);
-            if (squarePreview) {
+            if (!videoPreview) {
+                preview = centeredStillPreview(shell.width, shell.height, Math.round(48 * density),
+                    squarePreview ? 1.0 : previewAspect);
+            } else if (squarePreview) {
                 int side = Math.min(shell.width, shell.height);
                 preview = new Rect((shell.width-side)/2, (shell.height-side)/2, side, side);
             } else if (previewAspect > 0) {
@@ -1080,11 +2176,23 @@ final class KonoCameraController {
         previewParams.leftMargin = preview.x;
         previewParams.topMargin = preview.y;
         previewView.setLayoutParams(previewParams);
+        if (buffer != null) buffer.view.setLayoutParams(new FrameLayout.LayoutParams(previewParams));
         flashView.setLayoutParams(new FrameLayout.LayoutParams(previewParams));
-        captureFeedbackView.setLayoutParams(new FrameLayout.LayoutParams(previewParams));
         overlayView.setLayoutParams(new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         cornerMaskView.setLayoutParams(new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         loadOverlay(overlayPath);
+    }
+
+    static Rect centeredStillPreview(int screenWidth, int screenHeight, int reserve, double portraitAspect) {
+        boolean landscape = screenWidth > screenHeight;
+        double aspect = portraitAspect > 0 ? portraitAspect : .75;
+        double frameLong = Math.max(1, Math.min((landscape ? screenWidth : screenHeight) - reserve,
+            (landscape ? screenHeight : screenWidth) / .75));
+        double frameShort = frameLong * .75;
+        double imageLong = Math.min(frameLong, frameShort / aspect);
+        int width = Math.max(1, (int) Math.round(landscape ? imageLong : imageLong * aspect));
+        int height = Math.max(1, (int) Math.round(landscape ? imageLong * aspect : imageLong));
+        return new Rect((screenWidth - width) / 2, (screenHeight - height) / 2, width, height);
     }
 
     private void loadOverlay(String path) {
@@ -1171,9 +2279,14 @@ final class KonoCameraController {
         return manager == null ? 256 : manager.getMemoryClass();
     }
 
+    /**
+     * Default develop size. Bitmap pixels live in native memory on every supported Android (minSdk 28), so the
+     * Java memory class only matters for very small phones: 256 MB phones (e.g. Jelly Star) develop at 12 MP.
+     * Measured on the Jelly Star: a 48 MP develop fits; 12 MP takes ~0.9 s.
+     */
     static int photoMaxSideForMemoryClass(int memoryClassMb) {
-        if (memoryClassMb <= 192) return 2200;
-        if (memoryClassMb <= 256) return 2800;
+        if (memoryClassMb <= 128) return 2200;
+        if (memoryClassMb <= 192) return 2800;
         return 4032;
     }
 
@@ -1243,7 +2356,7 @@ final class KonoCameraController {
         }
     }
 
-    private static final class Rect {
+    static final class Rect {
         int x;
         int y;
         int width;

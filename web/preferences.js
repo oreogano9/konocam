@@ -1,3 +1,5 @@
+import {EXPOSURE_PRIORITIES, STILL_ASPECTS} from './quickCameraSettings.js';
+
 export const CAMERA_PERMISSION_STORAGE_KEY = "analoguecam-camera-permission";
 
 export const SELECTED_CAMERA_STORAGE_KEY = "analoguecam-selected-camera";
@@ -144,10 +146,16 @@ export function readStoredHalfSizeSave() { return readBoolean(HALF_SIZE_SAVE_STO
 
 export function writeStoredHalfSizeSave(value) { writeValue(HALF_SIZE_SAVE_STORAGE_KEY, value ? "1" : "0"); }
 export function readStoredHighestQuality() { return readBoolean(HIGHEST_QUALITY_STORAGE_KEY); }
+export const FULL_RESOLUTION_STORAGE_KEY = "kono-full-resolution";
+// Off unless chosen (1.0.6-beta.19): 48 MP added little visible detail for ~10x the file size.
+export function readStoredFullResolution() { return readBoolean(FULL_RESOLUTION_STORAGE_KEY, false); }
+export function writeStoredFullResolution(value) { writeValue(FULL_RESOLUTION_STORAGE_KEY, value ? "1" : "0"); }
 export function writeStoredHighestQuality(value) { writeValue(HIGHEST_QUALITY_STORAGE_KEY, value ? "1" : "0"); }
 export function readStoredFocusSoftness() { return readBoolean(FOCUS_SOFTNESS_STORAGE_KEY); }
 export function readStoredVideoGrain() {return readBoolean('kono-video-grain');}
 export function writeStoredVideoGrain(value) {writeValue('kono-video-grain',value?'1':'0');}
+export function readStoredVideoStabilization() {return readBoolean('kono-video-stabilization',true);}
+export function writeStoredVideoStabilization(value) {writeValue('kono-video-stabilization',value?'1':'0');}
 export function writeStoredFocusSoftness(value) { writeValue(FOCUS_SOFTNESS_STORAGE_KEY, value ? "1" : "0"); }
 
 export function readStoredMinimalMode() { return readBoolean(MINIMAL_MODE_STORAGE_KEY, true); }
@@ -176,13 +184,20 @@ export function readStoredHighlightPriority() { return readBoolean("kono-highlig
 
 export function readStoredExposurePriority() {
   const value=readValue('kono-exposure-priority');
-  return ['shadow','normal','highlight'].includes(value) ? value : readStoredHighlightPriority() ? 'highlight' : 'normal';
+  return EXPOSURE_PRIORITIES.includes(value) ? value : readStoredHighlightPriority() ? 'highlight' : 'normal';
 }
 export function writeStoredExposurePriority(value) {
-  const mode=['shadow','normal','highlight'].includes(value)?value:'normal';
+  const mode=EXPOSURE_PRIORITIES.includes(value)?value:'normal';
   writeValue('kono-exposure-priority',mode);
-  writeValue('kono-highlight-priority',mode==='highlight'?'1':'0');
+  writeValue('kono-highlight-priority',mode.startsWith('highlight')?'1':'0');
 }
+export function readStoredStillAspect() {
+  const index = Number(readValue('kono-still-aspect'));
+  return STILL_ASPECTS[index] ? index : 0;
+}
+export function writeStoredStillAspect(index) { writeValue('kono-still-aspect', String(index)); }
+export function readStoredSilent() { return readBoolean('kono-silent'); }
+export function writeStoredSilent(value) { writeValue('kono-silent', value ? '1' : '0'); }
 export function readStoredZoom70() {return readBoolean('kono-zoom-70');}
 export function writeStoredZoom70(value) {writeValue('kono-zoom-70',value?'1':'0');}
 export function readStoredDefocusEachShot() {return readBoolean('kono-defocus-each-shot');}

@@ -1,6 +1,6 @@
 # NOMO Camera Parity Audit And Progress
 
-Updated: 2026-10-05. Scope: current Android beta 39 / code 42 source.
+Updated 2026-12-08. Scope includes the native photo stage port in the working tree.
 This is a living checklist. Update evidence, status and verification below as
 work proceeds; do not mark a camera complete just because its assets exist.
 This checklist now includes the beta 39 implementation follow-up.
@@ -14,7 +14,7 @@ This checklist now includes the beta 39 implementation follow-up.
   the two removed study records are no longer active catalog entries.
 - 28 NOMO cameras have camera-specific decorative bitmap references.
 - Seven frame sets are exposed: 135 M3, INS A, INS 70, 135 P, McDonald's,
-  Lunar Rabbits, 620 B. M3 remains disabled pending its Mixture compositor.
+  Lunar Rabbits, 620 B. Stock M3 renders its Mixture stage. Universal selection stays disabled in the web picker.
 - None of these counts establishes full original visual parity.
 - LUT-backed color is available for every catalog NOMO camera. KONO also adds
   its own film-response/darkroom processing, so original LUTs alone cannot
@@ -28,13 +28,10 @@ the recovered local resources. Grain placement and dust geometry still need
 validation. See RAINBOW_ORIGINAL_PROCESSING.md; full parity remains incomplete.
 
 1. Android executes LUT/manual color/detail processing, its own film response,
-   grain, dust, leaks, vignette, Frame, Blend and Water. It does not interpret
-   every original recipe stage in order. Merely listing a stage in cameras.json
-   does not execute it.
-2. Original Prism, Tilt, DoubleTilt, Fisheye, Bokeh, Barrel, Anamorphic,
-   DoubleBlur, Blur, Justify, Color, Mixture, Txt and camera-specific Date
-   semantics are not implemented by the current generic native recipe loop.
-   Some manual tone controls exist, but are not exact original equivalents.
+   grain, dust, leaks, vignette, Frame, Blend and Water. The native photo
+   port adds GPU lens, blur, color and tone stages driven by the camera recipe.
+2. [The stage port report](NOMO_STAGE_PORT_REPORT.md) records the recovered
+   math, approximation boundaries, camera coverage and skipped assets.
 3. Stock-camera grain is KONO's procedural film grain, not the extracted
    texture. An explicitly selected frame set can use its source grain bitmap
    instead, with procedural grain disabled to avoid duplication.
@@ -44,12 +41,10 @@ validation. See RAINBOW_ORIGINAL_PROCESSING.md; full parity remains incomplete.
 5. Random variants exist; original intensity ranges are generally collapsed
    to catalog defaults rather than sampled exactly per shot. Random choice
    alone is not the original whole randomization contract.
-6. Android frame placement prepares the photo inside its aperture BEFORE
-   LUT/darkroom rendering and the other prepared overlay layers. Original
-   recipes often frame AFTER processing the photo. This changes coordinate
-   mapping and where spatial effects apply. Region frames normally retain the
-   source canvas ratio rather than the artwork's intrinsic ratio; INS 70 is an
-   explicit exception. INS A vertical-fit complaint remains open.
+6. The new ordered recipe path develops the photo before placing it in its
+   frame aperture. Procedural grain and manual tone controls stay coupled to
+   the KONO LUT and darkroom passes. Region frames retain their KONO canvas
+   rules. INS A vertical fit remains open for comparison.
 7. Universal frame sets transfer associated assets and decorative stages, but
    intentionally retain the selected color camera. They do not transfer every
    special lens/processing stage from the frame's original camera.
@@ -64,59 +59,59 @@ not full original parity; custom Name-mode helper behavior remains unverified.
 
 | ID | Camera | Original recipe/artwork evidence | Current Android / gap |
 |---|---|---|---|
-| 0 | 135 B | Tone, grain, dust, vignette, prism, fade, highlights, date | Base; original prism/date not reproduced |
-| 1 | INS W | Tone, grain, dust, vignette, prism, fade, highlights, tilt | Base; no dedicated frame in catalog; lens/layout helper audit needed |
-| 2 | 135 M | Grain, dust, vignette, prism, fade, highlights, date, tilt | Base; original prism/tilt/date missing |
-| 3 | INS 2 | Tone, grain, dust, vignette, tilt, prism, highlights | Base; no dedicated frame in catalog; lens/layout helper audit needed |
-| 4 | 135 GR | Grain, dust, vignette, tilt, prism, fade, highlights | Base; original tilt/prism missing |
-| 5 | FISHEYE | Name=INS_2, grain, fade, tilt | LUT/base; named fisheye behavior not established by local recipe |
-| 6 | TOY K | G1; grain, vignette, prism, tilt | Bitmap available; stock grain procedural; prism/tilt missing |
-| 7 | 135 Ti | Grain, vignette, fade, tilt | Base; original tilt missing |
-| 8 | 135 SP | G1 D3; vignette, tilt | Dust variants available; grain procedural; tilt missing |
-| 9 | TOY F | G1 D3 L6; vignette, prism, tilt | Dust/leak assets used; grain procedural; original lens stages missing |
-| 10 | 135 LUNE | G1; vignette, prism, Sky, tilt | Sky-specific stage and lens stages not executed |
-| 11 | 135 PANO | D3 V1; grain, tilt, prism | Artwork used; panorama-specific behavior needs helper audit |
-| 12 | 135 T3 | Grain, vignette, tilt | Base; original tilt missing |
-| 13 | CAM BOY | Name=Gameboy | LUT only/base; no dedicated Gameboy rendering route |
-| 14 | TOY X | G1; vignette, prism, tilt | Grain procedural; original lens stages missing |
-| 15 | TOY IR | G1; vignette, prism, highlights, tilt | LUT/tone approximation; original lens stages missing |
-| 16 | 120 SG | Grain, tilt, prism | Base; original lens stages missing |
+| 0 | 135 B | Tone, grain, dust, vignette, prism, fade, highlights, date | Prism and recovered LCD date artwork active. |
+| 1 | INS W | Tone, grain, dust, vignette, prism, fade, highlights, tilt | Prism and Tilt active. No dedicated frame in the catalog. |
+| 2 | 135 M | Grain, dust, vignette, prism, fade, highlights, date, tilt | Prism, Tilt and recovered LCD date artwork active. |
+| 3 | INS 2 | Tone, grain, dust, vignette, tilt, prism, highlights | Tilt and Prism active. No dedicated frame in the catalog. |
+| 4 | 135 GR | Grain, dust, vignette, tilt, prism, fade, highlights | Tilt and Prism active. |
+| 5 | FISHEYE | Name=INS_2, grain, fade, tilt | Listed Tilt active. The dedicated fisheye helper is outside this Name audit. |
+| 6 | TOY K | G1; grain, vignette, prism, tilt | Prism and Tilt active. Stock grain is procedural. |
+| 7 | 135 Ti | Grain, vignette, fade, tilt | Tilt active. |
+| 8 | 135 SP | G1 D3; vignette, tilt | Tilt and dust variants active. Stock grain is procedural. |
+| 9 | TOY F | G1 D3 L6; vignette, prism, tilt | Prism, Tilt and dust/leak assets active. Stock grain is procedural. |
+| 10 | 135 LUNE | G1; vignette, prism, Sky, tilt | Prism, Sky gradient/LUT and Tilt active. |
+| 11 | 135 PANO | D3 V1; grain, tilt, prism | Tilt, Prism and artwork active. The panorama helper still needs comparison. |
+| 12 | 135 T3 | Grain, vignette, tilt | Tilt active. |
+| 13 | CAM BOY | Name=Gameboy | CAM BOY photo helper requires two unavailable paper layers. |
+| 14 | TOY X | G1; vignette, prism, tilt | Prism and Tilt active. Stock grain is procedural. |
+| 15 | TOY IR | G1; vignette, prism, highlights, tilt | Prism and Tilt active. Color remains KONO LUT/tone. |
+| 16 | 120 SG | Grain, tilt, prism | Tilt and Prism active. |
 | 17 | BOOTH | Name=BOOTH1, grain, vignette | No dedicated booth assembly route in image processor |
-| 18 | EATS | Vignette, grain, tilt | Base; original tilt missing |
-| 19 | WETZLAR | D1; grain, vignette, prism, tilt | Dust available; original lens stages missing |
-| 20 | Swirly | Tilt, vignette, ignored grain, fade | Generic base; distinctive swirl/helper behavior not ported |
-| 21 | XWide | Name=XWIDE, vignette, grain | Generic base; wide-layout helper unverified |
-| 22 | 135 M3 | G1 F1; Mixture range 980..1020 | Mixture not executed; frame picker disabled |
-| 23 | Green Translucent | G1; grain, tilt | Grain procedural; tilt missing |
-| 24 | ACTION | Name=BOOTH2; vignette, prism; ignored tilt/grain | No dedicated action/booth assembly route |
+| 18 | EATS | Vignette, grain, tilt | Tilt active. |
+| 19 | WETZLAR | D1; grain, vignette, prism, tilt | Prism, Tilt and dust asset active. |
+| 20 | Swirly | Tilt, vignette, ignored grain, fade | Tilt active. The original Swirly helper is still pending. |
+| 21 | XWide | Name=XWIDE, vignette, grain | XWIDE native center crop uses the recovered 65/24 ratio. |
+| 22 | 135 M3 | G1 F1; Mixture range 980..1020 | Stock Mixture compositor active with approximate range mapping. Universal picker disabled. |
+| 23 | Green Translucent | G1; grain, tilt | Tilt active. Stock grain is procedural. |
+| 24 | ACTION | Name=BOOTH2; vignette, prism; ignored tilt/grain | Prism active. The ignored Tilt and booth layout are skipped. |
 | 25 | ROMA | G1; vignette, grain | Beta 49: original panoramic output/preview ratios and stock grain with strength correction; random grain crop/flip and alternate stock states not yet verified |
 | 26 | Rainbow | G1 D3; ignored stages; original helper classification/bloom/frame | Classification + tint partial port; bloom/frame/blur chain missing |
-| 27 | Pen | D3; fade, prism, tilt, grain | Dust available; dedicated Pen/helper layout unverified |
-| 28 | 135 Zoom | Vignette, tilt, grain, prism | Generic camera zoom; original processing behavior unverified |
+| 27 | Pen | D3; fade, prism, tilt, grain | Prism, Tilt and dust variants active. Dedicated Pen layout is unverified. |
+| 28 | 135 Zoom | Vignette, tilt, grain, prism | Tilt and Prism active. Preview zoom behavior remains a separate feature. |
 | 29 | MOON | Vignette, grain | Base; no special route identified |
-| 30 | VID 8 | Name=135_M; grain, dust, vignette, prism, date, tilt | Still LUT/base; not original video behavior |
-| 31 | DUAL | Name=Dual; vignette, grain, tilt | No dedicated dual-image compositing route |
-| 32 | 503CW | G1; grain, vignette, tilt, dust | Grain procedural; original tilt missing |
-| 33 | Happiness | G1 D3; vignette, prism, tilt | Dust available; grain procedural; lens stages missing |
-| 34 | WATCH | Name=Hublot; grain, fade, tilt | LUT/base; dedicated helper behavior unverified |
-| 35 | #FR2 | G1; vignette, prism, tilt | Grain procedural; original lens stages missing |
-| 36 | 135 M6 | Grain, vignette, tilt | Base; original tilt missing |
-| 37 | minilux | Grain, vignette, tilt, Sharpen | Manual sharpen available; exact original sharpen/tilt not established |
-| 38 | 135 A | G1 D3; vignette, prism | Dust available; grain procedural; prism missing |
+| 30 | VID 8 | Name=135_M; grain, dust, vignette, prism, date, tilt | Prism, Tilt and LCD date artwork apply to stills. Video behavior remains separate. |
+| 31 | DUAL | Name=Dual; vignette, grain, tilt | Tilt active on single photos. Dual-image layout is outside this port. |
+| 32 | 503CW | G1; grain, vignette, tilt, dust | Tilt active. Stock grain is procedural. |
+| 33 | Happiness | G1 D3; vignette, prism, tilt | Prism, Tilt and dust asset active. Stock grain is procedural. |
+| 34 | WATCH | Name=Hublot; grain, fade, tilt | Tilt active. Watch-specific generation depends on capture state. |
+| 35 | #FR2 | G1; vignette, prism, tilt | Prism and Tilt active. Stock grain is procedural. |
+| 36 | 135 M6 | Grain, vignette, tilt | Tilt active. |
+| 37 | minilux | Grain, vignette, tilt, Sharpen | Tilt active. Sharpen uses the existing KONO control. |
+| 38 | 135 A | G1 D3; vignette, prism | Prism and dust variants active. Stock grain is procedural. |
 | 39 | 67 | G1 D3; grain, vignette | Dust available; grain procedural |
-| 40 | 1234 | Name=1234, Order=true; V1; tilt, prism, grain | Vignette available; sequence/order helper not reproduced |
-| 41 | LF | Name=Glass, Order=true | LUT/base; original Glass helper not reproduced |
-| 42 | INS A | V1 F1 W3; DoubleTilt, Fisheye, Color, prism, LUT, grain | Water blend fixed beta38; frame fit open; special lens/color chain missing |
+| 40 | 1234 | Name=1234, Order=true; V1; tilt, prism, grain | Prism active. Tilt value is zero and sequence layout is outside this port. |
+| 41 | LF | Name=Glass, Order=true | Glass helper depends on mode-specific LUTs, masks and artwork. |
+| 42 | INS A | V1 F1 W3; DoubleTilt, Fisheye, Color, prism, LUT, grain | DoubleTilt, Prism, Fisheye and keyed Color active. Water is retained. Aperture comparison remains open. |
 | 43 | 135 TC | D3; grain, vignette, LUT; dust strength 1..4 | Dust available, exact randomized strength unverified |
-| 44 | Swirly 2 | Bokeh, vignette, grain, LUT | Bokeh missing; generic color/grain only |
-| 45 | 2.35 | Barrel, Anamorphic, grain, vignette, LUT | Distortion stages missing; original geometry not established |
-| 46 | INS 70 | V1 F1 W1; DoubleBlur, LUT | Square content + PNG/JPG implemented; DoubleBlur missing |
-| 48 | 135 P | D3 B4; prism, LUT, grain, Justify; mirror/autorotate flags | Random border/dust implemented; flags/Justify not faithful |
-| 49 | McDonald's | G1 F1; faddon-box references, Date, Txt, RotateBack | Main frame active; box asset absent; lettering/date chain missing |
-| 50 | Lunar Rabbits | G1 F1; same special recipe family as McDonald's | Main frame active; box asset absent; lettering/date chain missing |
-| 51 | 620 B | G1 D3 F6; prism, tilt, Blur, LUT | Random frames/dust implemented; original Blur/lens stages missing |
-| 52 | 120 M7 | G1; Exposure, HighlightSuppress, AtmosphericHaze, LUT, tilt | Tone approximation; exact suppression/haze/tilt not reproduced |
-| 53 | Pink Translucent | G1 V5; Barrel, LUT, prism, tilt | Vignette assets available; original distortion/lens stages missing |
+| 44 | Swirly 2 | Bokeh, vignette, grain, LUT | Swirly Bokeh approximation active. |
+| 45 | 2.35 | Barrel, Anamorphic, grain, vignette, LUT | Barrel and anamorphic flare approximation active. |
+| 46 | INS 70 | V1 F1 W1; DoubleBlur, LUT | DoubleBlur active before the square photo is placed. Existing PNG/JPG export is retained. |
+| 48 | 135 P | D3 B4; prism, LUT, grain, Justify; mirror/autorotate flags | Prism and seeded Blend transforms active. Justify needs the missing reflection asset. |
+| 49 | McDonald's | G1 F1; faddon-box references, Date, Txt, RotateBack | Prism, Tilt, recovered date artwork and the main frame active. Box/text artwork is absent. |
+| 50 | Lunar Rabbits | G1 F1; same special recipe family as McDonald's | Prism, Tilt, recovered date artwork and the main frame active. Box/text artwork is absent. |
+| 51 | 620 B | G1 D3 F6; prism, tilt, Blur, LUT | Prism, Tilt and Blur active before frame placement. Exact dust strength is unverified. |
+| 52 | 120 M7 | G1; Exposure, HighlightSuppress, AtmosphericHaze, LUT, tilt | HighlightSuppress, AtmosphericHaze and Tilt active. Manual exposure stays in the KONO color pass. |
+| 53 | Pink Translucent | G1 V5; Barrel, LUT, prism, tilt | Barrel, Prism, Tilt and vignette assets active. |
 
 ## Special Cameras: Separate Processing Work
 
@@ -125,23 +120,23 @@ Confirmed recipe/helper evidence, not merely camera names:
 | Camera(s) | Why special | Progress |
 |---|---|---|
 | Rainbow | Image-dependent color decision; two blur branches; bloom-strip sampling; custom frames | Decision equations recovered/implemented; output tints approximate; rest pending |
-| 135 M3 | Mixture compositor with unusual 980..1020 range | Asset present; trace/port pending; picker disabled |
-| INS A | DoubleTilt + Fisheye + keyed Color + Water + aperture frame | Water shader corrected; fitting and remaining stages pending |
-| INS 70 | DoubleBlur + Water + square photo in portrait instant-paper artwork | Square/transparent export implemented; original DoubleBlur pending |
-| Swirly 2 | Explicit Bokeh stage | Native port pending |
-| 2.35 | Explicit Barrel + Anamorphic stages | Native port pending |
-| Pink Translucent | Explicit Barrel stage | Native distortion pending |
-| McDonald's / Lunar Rabbits | Orientation-dependent box/text/date + custom frame | Main frame implemented; missing assets/text and exact coordinate behavior pending |
-| 135 P | Random frame, autorotate/mirror, Justify | Variant selection done; exact transforms/Justify pending |
-| 620 B | Six instant frames, heavy Blur/tilt, random dust strength | Frames/dust selection done; blur and strength parity pending |
-| 120 M7 | Dedicated HighlightSuppress + AtmosphericHaze | Native exact implementations pending |
-| CAM BOY | Name=Gameboy dispatch | Investigate helper; not a full Gameboy port |
+| 135 M3 | Mixture compositor with unusual 980..1020 range | Native stock compositor implemented with approximate scale mapping. Universal picker disabled. |
+| INS A | DoubleTilt + Fisheye + keyed Color + Water + aperture frame | Native stages active. Fisheye projection is approximate and aperture fit needs comparison. |
+| INS 70 | DoubleBlur + Water + square photo in portrait instant-paper artwork | Dual Gaussian compositing active before frame placement. Square/transparent export retained. |
+| Swirly 2 | Explicit Bokeh stage | Bounded swirl approximation implemented |
+| 2.35 | Explicit Barrel + Anamorphic stages | Barrel ported. Anamorphic flare is approximate. |
+| Pink Translucent | Explicit Barrel stage | Original Barrel math ported |
+| McDonald's / Lunar Rabbits | Orientation-dependent box/text/date + custom frame | Main frame and date active. Missing box/text assets and exact rotate-back coordinates remain open. |
+| 135 P | Random frame, autorotate/mirror, Justify | Seeded frame rotation and independent mirrors active. Reflection asset missing for Justify. |
+| 620 B | Six instant frames, heavy Blur/tilt, random dust strength | Blur active. Frame and dust selection retained. Exact dust strength is unverified. |
+| 120 M7 | Dedicated HighlightSuppress + AtmosphericHaze | Native curves and haze chain active. Comparison pending. |
+| CAM BOY | Name=Gameboy dispatch | Still helper depends on unavailable paper artwork |
 | BOOTH / ACTION | Name=BOOTH1 / BOOTH2 dispatch | Investigate capture/layout helpers; not a full booth port |
 | DUAL | Name=Dual dispatch | Investigate original multi-image composition |
-| LF | Name=Glass, Order=true dispatch | Investigate original helper chain |
+| LF | Name=Glass, Order=true dispatch | Traced mode-dependent LUTs and artwork. No self-contained mode recovered. |
 | 1234 | Name=1234, Order=true dispatch | Investigate original sequence/order behavior |
 
-FISHEYE, PANO, XWide, Pen, WATCH and VID 8 also need dedicated helper audits.
+FISHEYE, PANO, Pen, WATCH and VID 8 still have dedicated helper work. XWide uses its recovered output ratio.
 Their names or Name fields suggest special behavior, but this audit does not
 claim to have recovered all original features or frame artwork for them.
 
@@ -157,18 +152,18 @@ is a separate optional route, not an original NOMO camera implementation.
 | Validate all referenced files and region syntax | Done | High | audit-camera-assets.mjs: 55/55 including custom studies |
 | Separate assets-present from rendering parity | Done | High | Native recipe loop and defaults traced |
 | Associate Frames sets with source decorative textures | Implemented | High | test-frame-sets.mjs; seven grouped sets |
-| Random frame selection for 135 P / 620 B | Implemented, partial parity | High | Four / six variants; exact transforms still pending |
+| Random frame selection for 135 P / 620 B | Implemented, partial parity | High | Four / six variants. 135 P seeded mirror and autorotate now share the PNG mask transform. |
 | INS A original Water blend | Implemented | High | Original GPUImage shader; test-nomo-water.mjs; beta38 |
 | INS A vertical fitting complaint | Open | High | Need affected shot; intrinsic-ratio/stage-coordinate audit |
 | INS 70 square + transparent exterior export | Implemented | High | test-ins70.mjs; user-approved contour; beta37 |
-| INS 70 full DoubleBlur processing | Pending | Medium | Original two-pass recipe exists |
-| M3 Mixture compositor | Pending | Medium | FRAME_GOALS.md |
+| INS 70 full DoubleBlur processing | Implemented | Medium | Dual Gaussian passes and blend weight from Ins70Helper |
+| M3 Mixture compositor | Implemented, approximate | Medium | Native stock composition. Universal picker and comparisons pending. |
 | Rainbow decision classification | Implemented, partial parity | Medium | KonoRainbow.java; original decision equations |
 | Rainbow original blur/bloom/frames/config | Pending / missing dependencies | Medium | RAINBOW_ORIGINAL_PROCESSING.md |
 | Missing faddon-box for McDonald's / Lunar | Blocked on asset recovery | Medium | Referenced but absent; do not invent art |
-| Native Prism/Tilt/Bokeh/Fisheye/Barrel/Anamorphic | Pending | Medium | Explicit stages not executed by generic recipe loop |
-| Preserve original stage ordering/coordinate systems | Pending | High | Current preparation-before-LUT mismatch |
-| Recover older Name-dispatch camera helpers/artwork | Pending | Medium | BOOTH/Gameboy/Dual/Glass/etc. |
+| Native Prism/Tilt/Bokeh/Fisheye/Barrel/Anamorphic | Implemented, partial parity | Medium | See NOMO_STAGE_PORT_REPORT.md for original math and approximations |
+| Preserve original stage ordering/coordinate systems | Implemented, partial parity | High | Recipe-ordered photo passes and late frames. KONO darkroom ordering is retained. |
+| Recover older Name-dispatch camera helpers/artwork | Partial | Medium | XWide ratio ported. CAM BOY and LF depend on missing assets. |
 | Fixed-input original-vs-KONO photographic comparisons | Pending | High | Asset checks cannot certify visual fidelity |
 | Mac-to-APK parity | Separate pending goal | Medium | MAC_APK_PARITY_GOAL.md |
 

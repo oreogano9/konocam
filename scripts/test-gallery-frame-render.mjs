@@ -27,4 +27,17 @@ assert.equal(result.transparentBlob,'png');assert.equal(result.editRecipe.native
 job.frameId='stock';await context.processGalleryPresetDraftWithNativeStack(job);
 assert.equal(calls[1].filter.name,'Test');assert.equal(calls[1].filter.universalOverlay,'stock');
 assert.equal(job.savedRecipe.filter.universalOverlay,'old','Editing never mutates a saved recipe');
+const lightroomFilter={id:49,filename:'camera-49',name:'McDonald’s'};
+const sourceFileUrl='file:///kono-gallery/photo-edited.jpg';
+const lightroom=await context.processGalleryPresetDraftWithNativeStack({
+  ...job,filename:lightroomFilter.filename,filter:lightroomFilter,cameraName:'Lightroom Effects',
+  lightroomEffects:true,sourceFileUrl,originalFileUrl:'file:///kono-gallery/photo-original.jpg',
+});
+assert.equal(lightroom.cameraName,'Lightroom Effects');
+assert.equal(calls[2].sourceFileUrl,sourceFileUrl);
+assert.equal(calls[2].originalFileUrl,undefined,'Lightroom Effects must not bypass the existing edit');
+assert.equal(calls[2].dataUrl,undefined,'The edited file is read natively, not decoded in the WebView');
+assert.deepEqual(JSON.parse(JSON.stringify(calls[2].filter)),{...lightroomFilter,lightroomEffects:true});
+assert.equal(calls[2].previewFrameGeometry,undefined);
+assert.equal(lightroom.transparentBlob,undefined);
 console.log('Frame renders preserve full-quality dimensions, saved effects/intensity/variants and native flags; stock restoration and PNG drafts passed.');

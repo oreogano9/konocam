@@ -38,6 +38,10 @@ final class KonoFilmResponse {
             case "Ektar 100" -> new KonoFilmResponse(0, 0, 0, .65f, .88f);
             case "135 GR", "120 SG", "BOOTH", "135 M3", "ROMA", "Pen", "135 A", "620 B" ->
                 new KonoFilmResponse(0, 0, 0, 1.25f, .80f);
+            // KONO original: teal-blue shadow tint, coarser grain, early knee for streetlight highlights.
+            case "Night Bus" -> new KonoFilmResponse(-.010f, .003f, .018f, 1.3f, .79f);
+            // KONO original: warm consumer 400 colour neg, visible grain.
+            case "UM 400" -> new KonoFilmResponse(.007f, .004f, -.008f, 1.3f, .82f);
             case "FUNSAVER Daylight" -> new KonoFilmResponse(.003f, .001f, -.003f, 1.1f, .84f);
             case "FUNSAVER Classic", "FUNSAVER Flash", "TOY K", "TOY F", "TOY X", "McDonald’s", "EATS", "135 B" ->
                 new KonoFilmResponse(.009f, .001f, -.012f, 1.35f, .80f);

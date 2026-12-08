@@ -6,6 +6,8 @@ import android.content.Context;
 import android.content.BroadcastReceiver;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.graphics.Bitmap;
+import android.graphics.ImageDecoder;
 import android.net.Uri;
 import androidx.activity.result.ActivityResult;
 import android.content.pm.ActivityInfo;
@@ -69,6 +71,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 @androidx.annotation.OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)
 public class KonoNativeBridgePlugin extends Plugin implements SensorEventListener {
     private static final int MAX_PENDING_CAPTURES = 24;
+    private static final boolean DOUBLE_EXPOSURE_AVAILABLE = false;
     private static final long HARDWARE_SHUTTER_REQUEST_TTL_MS = 15_000;
     private static final int HARDWARE_SHUTTER_DEBUG_LIMIT = 32;
     private static final int MAX_PRE_READY_SHUTTERS = 10;
@@ -77,9 +80,21 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
     private boolean videoAudioPermissionPending;
     private final ExecutorService processingExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService galleryExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService previewLookExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService sdReadExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService thumbnailExecutor = Executors.newSingleThreadExecutor();
+    // Low-priority one-off sweep that gives old photos their missing grid thumbnails.
+    private final ExecutorService thumbnailBackfillExecutor = Executors.newSingleThreadExecutor(runnable -> {
+        Thread thread = new Thread(() -> {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+            runnable.run();
+        }, "kono-thumb-backfill");
+        thread.setDaemon(true);
+        return thread;
+    });
     private KonoSdPhotos sdPhotos;
 
-    private KonoSdPhotos sdPhotos() {
+    private synchronized KonoSdPhotos sdPhotos() {
         if(sdPhotos==null)sdPhotos=new KonoSdPhotos(getContext());
         return sdPhotos;
     }
@@ -104,15 +119,44 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
         } catch(Exception error){call.reject("Cannot retain access to this folder.",error);}
     }
 
-    @PluginMethod public void listSdPhotos(PluginCall call) {
+    @PluginMethod public void sdCardStatus(PluginCall call) {
+        sdReadExecutor.execute(()->{
+            try {call.resolve(sdPhotos().status());}catch(Exception error){call.reject(error.getMessage(),error);}
+        });
+    }
+
+    @PluginMethod public void exportSdPhoto(PluginCall call) {
         galleryExecutor.execute(()->{
-            try {call.resolve(sdPhotos().list(call.getString("folder"),Math.max(0,call.getInt("offset",0))));}
+            try {
+                String hash=call.getString("sourceHash");sdPhotos().requireReadHash(hash);
+                String captureId=call.getString("captureId","sd-"+hash);
+                if(!captureId.equals("sd-"+hash) && !captureId.startsWith("sd-"+hash+"-v"))throw new IOException("Photo does not belong to this card source.");
+                JSObject item=galleryStore.findByCaptureId(captureId);
+                if(item==null)throw new IOException("Imported photo is no longer in KONO.");
+                if(!canExportToSharedGallery())throw new IOException("Allow photo storage access and retry.");
+                File source=galleryStore.requireGalleryFile(item.optString("fileUrl"));
+                long date=item.optLong("capturedAt",item.optLong("createdAt"));
+                // Each saved SD revision gets its own idempotent Photos name; earlier copies are left alone.
+                int revision=item.optInt("sdRevision",0);
+                String name=item.optString("sdExportName","kono-sd-"+hash+(revision>0?"-r"+revision:""));
+                galleryStore.exportSyncedFileToPhotos(source,name+".jpg",date,true);
+                String png=item.optString("transparentFileUrl","");
+                if(!png.isBlank())galleryStore.exportSyncedFileToPhotos(galleryStore.requireGalleryFile(png),name+".png",date,true);
+                sdPhotos().remember(hash,true);
+                call.resolve(new JSObject().put("saved",true));
+            }catch(Exception error){call.reject(error.getMessage(),error);}
+        });
+    }
+
+    @PluginMethod public void listSdPhotos(PluginCall call) {
+        sdReadExecutor.execute(()->{
+            try {call.resolve(sdPhotos().list(call.getString("folder"),Math.max(0,call.getInt("offset",0)),call.getString("kind","all")));}
             catch(Exception error){call.reject("Cannot read card: "+error.getMessage(),error);}
         });
     }
 
     @PluginMethod public void sdPhotoThumbnail(PluginCall call) {
-        galleryExecutor.execute(()->{
+        thumbnailExecutor.execute(()->{
             try {call.resolve(sdPhotos().thumbnail(call.getString("id")));}
             catch(Exception error){call.reject(error.getMessage(),error);}
             catch(OutOfMemoryError error){call.reject("Not enough memory for card preview.");}
@@ -120,11 +164,16 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
     }
 
     @PluginMethod public void readSdPhoto(PluginCall call) {
-        galleryExecutor.execute(()->{
+        sdReadExecutor.execute(()->{
             try {
                 KonoSdPhotos.Source source=sdPhotos().read(call.getString("id"));
-                byte[] bytes=source.bytes;
-                call.resolve(new JSObject().put("capturedAt",source.capturedAt).put("dataUrl",dataUrl(bytes,bytes.length>8 && bytes[0]==(byte)0x89 && bytes[1]==0x50?"image/png":"image/jpeg")));
+                File sourceFile=sdPhotos().cacheSource(source);
+                java.util.List<JSObject> versions=galleryStore.sdVersions(source.hash);
+                JSObject existing=versions.isEmpty()?null:versions.get(0);
+                call.resolve(new JSObject().put("capturedAt",source.capturedAt).put("sourceHash",source.hash)
+                    .put("imported",existing!=null || sdPhotos().imported(source.hash)).put("photosSaved",sdPhotos().exported(source.hash))
+                    .put("savedItem",existing==null?JSONObject.NULL:existing)
+                    .put("fileUrl",Uri.fromFile(sourceFile).toString()));
             } catch(Exception error){call.reject(error.getMessage(),error);}
             catch(OutOfMemoryError error){call.reject("Not enough memory to open this photo. Try the paired JPEG.");}
         });
@@ -181,7 +230,97 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
     private volatile boolean developmentGallery;
     private boolean developmentRunning;
 
+    // Speed shooting: hold every develop until the phone is on USB (a PC) or the setting is turned off. Held shots
+    // stay journalled in the pending store, so they survive the app closing and develop through recovery later.
+    private volatile boolean holdDevelopmentSetting;
+    private volatile boolean developmentWasHeld;
+
+    private static String systemProperty(String key) {
+        try {
+            return String.valueOf(Class.forName("android.os.SystemProperties").getMethod("get", String.class).invoke(null, key)).trim();
+        } catch (Exception ignored) { return ""; }
+    }
+
+    private static final String USB_STATE = "android.hardware.usb.action.USB_STATE";
+
+    /** Plugged into a computer: a USB data link to a host. A Mac's USB-C port charges as "AC", so the battery's
+     *  plugged type alone misses it; the sticky USB_STATE broadcast's "connected" flag does not. */
+    private boolean usbConnected() {
+        Intent usb = getContext().registerReceiver(null, new IntentFilter(USB_STATE));
+        if (usb != null && usb.getBooleanExtra("connected", false)) return true;
+        Intent battery = getContext().registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        return battery != null && battery.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0) == android.os.BatteryManager.BATTERY_PLUGGED_USB;
+    }
+
+    /** debug.kono.hold=force holds even on USB (for testing over adb). */
+    private boolean developmentHeld() {
+        if ("force".equals(systemProperty("debug.kono.hold"))) return true;
+        return holdDevelopmentSetting && !usbConnected();
+    }
+
+    private void refreshDevelopmentHold() {
+        boolean held = developmentHeld();
+        if (developmentWasHeld && !held) {
+            Log.i("KonoHold", "released: developing held shots");
+            recoveryComplete.set(false);
+            lifecycleHandler.post(() -> { schedulePendingCaptureRecovery(); drainDevelopmentQueue(); });
+        }
+        developmentWasHeld = held;
+    }
+
+    private final BroadcastReceiver holdPowerReceiver = new BroadcastReceiver() {
+        // The sticky battery state can lag the power broadcast: check again a moment later.
+        @Override public void onReceive(Context context, Intent intent) {
+            refreshDevelopmentHold();
+            lifecycleHandler.postDelayed(KonoNativeBridgePlugin.this::refreshDevelopmentHold, 2000);
+        }
+    };
+
+    // Speed engine: "classic" (CameraX, develop later) or "buffer" (Camera2 frame ring, KonoBufferEngine).
+    private volatile String speedEngine = "classic";
+
+    private void applySpeedEngine() {
+        String debugEngine = systemProperty("debug.kono.speedengine");
+        boolean forced = "buffer".equals(debugEngine) || "broken".equals(debugEngine);
+        if (cameraController != null) cameraController.setBufferEngineWanted(forced || (holdDevelopmentSetting && "buffer".equals(speedEngine)));
+    }
+
+    private JSObject holdState() {
+        return new JSObject().put("enabled", holdDevelopmentSetting).put("held", developmentHeld())
+            .put("waiting", pendingCaptureStore.recoverableCount()).put("engine", speedEngine)
+            .put("bufferActive", cameraController != null && cameraController.bufferEngineActive());
+    }
+
+    @PluginMethod public void setHoldDevelopment(PluginCall call) {
+        holdDevelopmentSetting = Boolean.TRUE.equals(call.getBoolean("enabled", false));
+        getContext().getSharedPreferences("kono-hold", Context.MODE_PRIVATE).edit().putBoolean("enabled", holdDevelopmentSetting).apply();
+        refreshDevelopmentHold();
+        applySpeedEngine();
+        call.resolve(holdState());
+    }
+
+    @PluginMethod public void setSpeedEngine(PluginCall call) {
+        speedEngine = "buffer".equals(call.getString("engine")) ? "buffer" : "classic";
+        getContext().getSharedPreferences("kono-hold", Context.MODE_PRIVATE).edit().putString("engine", speedEngine).apply();
+        applySpeedEngine();
+        call.resolve(holdState());
+    }
+
+    /** Finger on the shutter: the Buffer engine starts its full-rate streams so the press moment is buffered. */
+    @PluginMethod public void armBufferShutter(PluginCall call) {
+        if (cameraController != null) cameraController.armBuffer();
+        call.resolve();
+    }
+
+    @PluginMethod public void getHoldDevelopment(PluginCall call) {
+        call.resolve(holdState());
+    }
+
     private long developmentDelayMs() {
+        if (developmentHeld()) return Long.MAX_VALUE;
+        // Heavy shooting: past a third of the 24-shot cap, develop between shots instead of waiting for a
+        // 5 s pause that never comes (the queue would fill and block the shutter).
+        if (developmentQueue.size() >= 8) return 0;
         return KonoDevelopmentPolicy.delayMs(appForeground, developmentGallery, lastShotAt, SystemClock.elapsedRealtime());
     }
 
@@ -191,6 +330,7 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
         lifecycleHandler.removeCallbacks(developmentKick);
         if (developmentRunning || developmentQueue.isEmpty() || !appForeground) return;
         long delay = developmentDelayMs();
+        if (delay == Long.MAX_VALUE) return; // Held: refreshDevelopmentHold kicks the queue again.
         if (delay > 0) {
             lifecycleHandler.postDelayed(developmentKick, delay);
             return;
@@ -202,8 +342,13 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
             try {
                 if (!postponed) {
                     cameraController.setPhotoProcessing(true);
+                    long jobStart = SystemClock.elapsedRealtime();
                     job.run();
+                    Log.i("KonoCapture", "development job " + (SystemClock.elapsedRealtime() - jobStart) + " ms, queued " + developmentQueue.size());
                 }
+            } catch (Throwable error) {
+                // Never let one photo (e.g. out of memory) kill the worker and strand every queued shot.
+                Log.e("KonoCapture", "Development job failed", error);
             }
             finally { lifecycleHandler.post(() -> {
                 if (!postponed) cameraController.setPhotoProcessing(false);
@@ -232,6 +377,7 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
     private final ExecutorService sampleSyncExecutor = Executors.newSingleThreadExecutor();
     private KonoPendingCaptureStore pendingCaptureStore;
     private KonoDoubleExposureStore doubleExposureStore;
+    private final AtomicBoolean doubleExposureCaptureRunning = new AtomicBoolean();
     private KonoImageProcessor imageProcessor;
     private KonoMovingCapture movingCapture;
     private volatile byte[] singleUseLabLut;
@@ -249,6 +395,7 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
     private boolean levelGuideActive;
     private boolean levelGuideRequested;
     private boolean levelHapticsEnabled = true;
+    private volatile boolean silentMode;
     private boolean visualLevelEnabled;
     private boolean visualLevelClickEnabled;
     private long lastVisualLevelAt;
@@ -275,6 +422,9 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
         try {
             Activity activity = getActivity();
             cameraController = new KonoCameraController(activity, bridge.getWebView());
+            cameraController.setOrientationTracking(true);
+            cameraController.setBufferFallbackListener(reason ->
+                notifyListeners("nativeSpeedEngineFallback", new JSObject().put("reason", reason), true)); // kept until JS listens
             galleryStore = new KonoGalleryStore(getContext());
             cloudSyncManager = new KonoCloudSyncManager(getContext());
             githubUpdates = new KonoGithubUpdates(getContext(), () -> pendingCaptures.get()>0);
@@ -283,13 +433,25 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
             nearbySync = new KonoNearbySync(getContext(),galleryStore,event -> {notifyListeners("nativeNearbySync",event);updateSyncScreenAwake();},
                 () -> pendingCaptures.get()>0 || !appForeground);
             galleryStore.setChangeListener(nearbySync::galleryChanged);
+            // Read all photo metadata now, in the background, instead of on the first gallery open (~1.2 s at 5.6k photos).
+            galleryExecutor.execute(() -> { try { galleryStore.warmIndex(); } catch (Exception ignored) {} });
+            scheduleThumbnailBackfill();
             pendingCaptureStore = new KonoPendingCaptureStore(getContext());
+            holdDevelopmentSetting = getContext().getSharedPreferences("kono-hold", Context.MODE_PRIVATE).getBoolean("enabled", false);
+            speedEngine = "buffer".equals(getContext().getSharedPreferences("kono-hold", Context.MODE_PRIVATE).getString("engine", "classic")) ? "buffer" : "classic";
+            applySpeedEngine();
+            developmentWasHeld = developmentHeld();
+            IntentFilter powerFilter = new IntentFilter(Intent.ACTION_POWER_CONNECTED);
+            powerFilter.addAction(Intent.ACTION_POWER_DISCONNECTED);
+            powerFilter.addAction(USB_STATE);
+            if (Build.VERSION.SDK_INT >= 33) getContext().registerReceiver(holdPowerReceiver, powerFilter, Context.RECEIVER_NOT_EXPORTED);
+            else getContext().registerReceiver(holdPowerReceiver, powerFilter);
             doubleExposureStore = new KonoDoubleExposureStore(getContext());
             imageProcessor = new KonoImageProcessor(getContext());
             movingCapture = new KonoMovingCapture(cameraController, imageProcessor);
             videoDeveloper=new KonoVideoDeveloper(getContext(),galleryStore,
                 item->exportGalleryFileIfAllowed(item.optString("fileUrl")),
-                event->notifyListeners("nativeVideoDevelopment",event,true));
+                event->notifyListeners("nativeVideoDevelopment",event,!"progress".equals(event.optString("state"))));
             cameraController.setVideoStateListener(event->{
                 notifyListeners("nativeVideoState",event,true);
                 if("finalized".equals(event.optString("state")))finishActiveVideo(null);
@@ -305,6 +467,8 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
     @PluginMethod
     public void startCamera(PluginCall call) {
         cameraController.setPageOrientationListener(angle -> notifyListeners("nativePageOrientation", new JSObject().put("angle", angle)));
+        cameraController.setManualExposureListener((exposureNs, iso) -> notifyListeners("nativeManualExposure",
+            new JSObject().put("exposureNs", exposureNs).put("iso", iso)));
         if (getPermissionState("camera") != PermissionState.GRANTED) {
             requestPermissionForAlias("camera", call, "cameraPermissionResult");
             return;
@@ -323,6 +487,10 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
 
     private void startCameraAfterPermission(PluginCall call) {
         cameraController.setHighestQuality(call.getBoolean("highestQuality", false));
+        cameraController.setRawMode(call.getBoolean("raw", false));
+        cameraController.setStandingFocus(call.getString("standingFocus", "off"));
+        cameraController.setFullResolution(call.getBoolean("fullResolution", false));
+        cameraController.setFlashTtl(call.getBoolean("flashTtl", false));
         cameraController.start(
             call.getString("facingMode", "environment"),
             call.getBoolean("flashEnabled", false),
@@ -364,10 +532,38 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
 
     @PluginMethod
     public void setPreviewRect(PluginCall call) {
-        cameraController.setPreviewAspect(call.getDouble("previewAspect", 0.0));
+        cameraController.setPreviewAspect(call.getDouble("previewAspect", 0.0), call.getBoolean("edgeAligned", false),
+            call.getBoolean("videoPreview", false));
         cameraController.setSquarePreview(call.getBoolean("squarePreview", false));
         cameraController.setPreviewGeometry(call.getObject("previewRect"), call.getObject("shellRect"), call.getString("overlayPath"));
         call.resolve(new JSObject().put("updated", true));
+    }
+
+    private int previewSnapshotSequence;
+
+    @PluginMethod
+    public void previewSnapshot(PluginCall call) {
+        File directory = new File(getContext().getCacheDir(), "preview-snapshots");
+        if (!directory.isDirectory() && !directory.mkdirs()) { call.reject("Cannot create snapshot cache"); return; }
+        // Two alternating files: the one on screen is never overwritten while the next is written.
+        File target = new File(directory, "slide-" + (previewSnapshotSequence++ % 2) + ".jpg");
+        cameraController.previewSnapshot(target, Math.max(64, Math.min(1600, call.getInt("maxSide", 720))), (file, error) -> {
+            if (error != null) call.reject(error.getMessage(), error);
+            else call.resolve(new JSObject().put("fileUrl", Uri.fromFile(file).toString()).put("at", System.currentTimeMillis()));
+        });
+    }
+
+    @PluginMethod
+    public void animatePreviewOffset(PluginCall call) {
+        float[] bezier = null;
+        org.json.JSONArray easing = call.getArray("easing");
+        if (easing != null && easing.length() == 4) {
+            bezier = new float[4];
+            for (int i = 0; i < 4; i++) bezier[i] = (float) easing.optDouble(i, i < 2 ? 0 : 1);
+        }
+        cameraController.animatePreviewOffset(call.getDouble("x", 0.0), call.getDouble("y", 0.0),
+            call.getInt("durationMs", 150), call.getInt("delayMs", 0), bezier);
+        call.resolve(new JSObject().put("animating", true));
     }
 
     @PluginMethod
@@ -384,8 +580,8 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
 
     @PluginMethod
     public void setHighlightPriorityMetering(PluginCall call) {
-        cameraController.setExposurePriority(call.getString("mode",call.getBoolean("enabled", false)?"highlight":"normal"));
-        call.resolve(new JSObject().put("updated", true));
+        cameraController.setExposurePriority(call.getString("mode",call.getBoolean("enabled", false)?"highlight":"normal"),
+            digitalEv -> call.resolve(new JSObject().put("updated", true).put("digitalExposureEv", digitalEv)));
     }
 
     @PluginMethod
@@ -399,10 +595,18 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
     @PluginMethod
     public void setGalleryOrientation(PluginCall call) {
         boolean enabled = call.getBoolean("enabled", false);
+        boolean locked = call.getBoolean("locked", false);
         getActivity().runOnUiThread(() -> {
             Log.i("KonoOrientation", "page=" + (enabled ? "gallery" : "camera")
                 + " size=" + getBridge().getWebView().getWidth() + "x" + getBridge().getWebView().getHeight());
             final int token=++galleryOrientationToken;
+            // Freeze the actual display, not the latest sensor angle. Cancel any pending unlock.
+            if (locked || (enabled && getActivity().getRequestedOrientation() == ActivityInfo.SCREEN_ORIENTATION_LOCKED)) {
+                getActivity().setRequestedOrientation(locked
+                    ? ActivityInfo.SCREEN_ORIENTATION_LOCKED : ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR);
+                call.resolve();
+                return;
+            }
             int angle=call.getInt("entryAngle",cameraController.pageOrientationDegrees());
             boolean landscape=enabled && (angle==90 || angle==270);
             int target=!enabled?ActivityInfo.SCREEN_ORIENTATION_PORTRAIT:switch(angle) {
@@ -428,7 +632,18 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
     }
 
     @PluginMethod
-    public void setCameraSceneVisible(PluginCall call) {cameraController.setSceneVisible(call.getBoolean("visible",true));call.resolve();}
+    public void setCameraSceneVisible(PluginCall call) {
+        boolean visible=call.getBoolean("visible",true);
+        if(videoDeveloper!=null)videoDeveloper.cameraVisible(visible);
+        cameraController.setSceneVisible(visible);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void setGalleryVideoPlaybackVisible(PluginCall call) {
+        if(videoDeveloper!=null)videoDeveloper.playbackVisible(call.getBoolean("visible",false));
+        call.resolve();
+    }
 
     @PluginMethod
     public void setPreviewFlashOverlay(PluginCall call) {
@@ -442,8 +657,29 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
     }
 
     @PluginMethod
+    public void setStandingFocus(PluginCall call) {
+        String mode = call.getString("mode", "off");
+        cameraController.setStandingFocus(mode);
+        call.resolve(new JSObject().put("mode", mode));
+    }
+
+    @PluginMethod
+    public void setRawCapture(PluginCall call) {
+        getActivity().runOnUiThread(() -> {
+            try { call.resolve(cameraController.applyRawMode(call.getBoolean("enabled", false))); }
+            catch (RuntimeException error) { call.reject("Unable to switch RAW capture", error); }
+        });
+    }
+
+    @PluginMethod
     public void setFlashEnabled(PluginCall call) {
-        call.resolve(cameraController.setFlashEnabled(call.getBoolean("enabled", false)));
+        getActivity().runOnUiThread(() -> {
+            try {
+                cameraController.setFlashTtl(call.getBoolean("ttl", false));
+                call.resolve(cameraController.setFlashEnabled(call.getBoolean("enabled", false)));
+            }
+            catch (RuntimeException error) { call.reject("Unable to change flash mode", error); }
+        });
     }
 
     @PluginMethod
@@ -478,11 +714,21 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
     }
 
     @PluginMethod
+    public void setSilentMode(PluginCall call) {
+        silentMode = call.getBoolean("enabled", false);
+        if (silentMode) {
+            Vibrator vibrator = systemVibrator();
+            if (vibrator != null) vibrator.cancel();
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
     public void startHardwareShutter(PluginCall call) {
         hardwareShutterRequested = true;
         cameraController.setHardwareShutterEnabled(true);
         recordHardwareShutterDebug("listener-ready", new JSObject().put("cameraActive", cameraController.isActive()));
-        call.resolve(new JSObject().put("enabled", true).put("mode", "volumeDown+camera+programmableKey;volumeUp=zoom"));
+        call.resolve(new JSObject().put("enabled", true).put("mode", "camera+programmableKey=shutter;volumeDown=aspect;volumeUp=zoom"));
         drainPendingHardwareShutter();
     }
 
@@ -708,28 +954,54 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
 
     @PluginMethod
     public void captureAndSavePhotoStack(PluginCall call) {
-        if (deferLegacyStoragePermission(call, "capturePhotoStack")) return;
-        if(call.getBoolean("doubleExposure",false) && hasUnfinishedExposure()) {
-            call.reject("Previous double exposure is still being recovered");return;
+        final long receivedWall = System.currentTimeMillis();
+        final long shutterWall = call.getData().optLong("shutterAt", 0);
+        boolean pair=call.getBoolean("doubleExposure",false);
+        if (pair && !DOUBLE_EXPOSURE_AVAILABLE) {
+            call.reject("Double exposure is currently disabled");
+            return;
         }
-        if (!reserveCapture(call)) return;
+        if (deferLegacyStoragePermission(call, "capturePhotoStack")) return;
+        if(pair && !doubleExposureCaptureRunning.compareAndSet(false,true)) {
+            call.reject("Wait for the previous exposure to finish");return;
+        }
+        if (!reserveCapture(call)) {
+            if(pair)doubleExposureCaptureRunning.set(false);
+            return;
+        }
         cameraController.setHighestQuality(call.getBoolean("highestQuality", false));
+        cameraController.setFullResolution(call.getBoolean("fullResolution", false));
+        cameraController.setRawMode(!pair && call.getBoolean("raw", false));
         JSObject payload;
         try {
             payload = new JSObject(call.getData().toString());
             payload.put("doubleExposureAngle",cameraController.pageOrientationDegrees());
             payload.put("cropAlreadyApplied", cameraController.isZoomAppliedToCapture());
+            if(pair) {
+                if(hasUnfinishedExposure())throw new IOException("Previous double exposure is still being recovered");
+                JSObject previous=doubleExposureStore.read();
+                String expected=previous!=null && previous.optString("camera").equals(payload.optString("doubleExposureCamera"))
+                    ? previous.optString("firstId") : "";
+                if(payload.has("doubleExposureFirstId") && !expected.equals(payload.optString("doubleExposureFirstId"))) {
+                    throw new IOException("The double-exposure pair changed. Try the shutter again.");
+                }
+            }
             if (decodeBase64(payload.optString("lutBase64", null)) == null) throw new IOException("Missing LUT data");
         } catch (Exception error) {
+            if(pair)doubleExposureCaptureRunning.set(false);
             pendingCaptures.decrementAndGet();
             call.reject(error.getMessage(), error);
             return;
         }
         long startedAt = now();
+        // adb test runs: `setprop debug.kono.testshot 1` tags every shot (and its JPEG/clean twins, which copy
+        // the payload) so `debug.kono.deleterange tagged` can remove them all in one native pass.
+        if ("1".equals(systemProperty("debug.kono.testshot"))) payload.put("testShot", true);
         KonoPendingCaptureStore.PendingCapture pendingCapture;
         try {
             pendingCapture = pendingCaptureStore.create(payload);
         } catch (IOException error) {
+            if(pair)doubleExposureCaptureRunning.set(false);
             pendingCaptures.decrementAndGet();
             call.reject(error.getMessage(), error);
             return;
@@ -739,15 +1011,23 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
         beginAsyncTrace("KonoCaptureProcessed", traceCookie);
         cameraController.setPhotoProcessing(true);
         long captureRequestedAt = SystemClock.elapsedRealtime();
+        final long requestWall = System.currentTimeMillis();
+        cameraController.setNextShutterWallMs(shutterWall);
         cameraController.capture(
             pendingCapture.rawFile,
             capturedAt -> {
                 pendingCapture.exposureAt = capturedAt;
+                android.util.Log.i("KonoShutter", "press->exposure " + (shutterWall > 0 ? capturedAt - shutterWall : -1)
+                    + " ms (js->native " + (shutterWall > 0 ? receivedWall - shutterWall : -1)
+                    + ", native prep " + (requestWall - receivedWall) + ", camera " + (capturedAt - requestWall)
+                    + ") raw=" + cameraController.isRawCaptureBound());
+                if(pair)payload.put("doubleExposureAngle",cameraController.pageOrientationDegrees());
                 lastShotAt = SystemClock.elapsedRealtime();
-                emitNativeExposureFeedback("photo-stack", captureRequestedAt);
+                emitNativeExposureFeedback("photo-stack", captureRequestedAt,payload.optString("requestId"));
             },
             (file, captureMs, captureError) -> {
             if (captureError != null) {
+                if(pair)doubleExposureCaptureRunning.set(false);
                 endAsyncTrace("KonoCaptureDurable", traceCookie);
                 endAsyncTrace("KonoCaptureProcessed", traceCookie);
                 cameraController.resetFocus();
@@ -767,6 +1047,7 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
                     .put("captureId", pendingCapture.id)
                     .put("capturedAt", pendingCapture.exposureAt));
             } catch (Exception journalError) {
+                if(pair)doubleExposureCaptureRunning.set(false);
                 endAsyncTrace("KonoCaptureDurable", traceCookie);
                 endAsyncTrace("KonoCaptureProcessed", traceCookie);
                 cameraController.resetFocus();
@@ -774,38 +1055,163 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
                 call.reject(journalError.getMessage(), journalError);
                 return;
             }
-            enqueueDevelopment(() -> {
-                try {
-                    try {
-                        call.resolve(processPendingCapture(pendingCapture, captureMs, startedAt));
-                    } catch (Exception processingError) {
-                        call.resolve(savePendingCaptureRawFallback(pendingCapture, captureMs, startedAt, processingError));
-                    }
-                } catch (Exception error) {
-                    pendingCaptureStore.markFailed(pendingCapture, error);
-                    call.reject(error.getMessage(), error);
-                } finally {
-                    endAsyncTrace("KonoCaptureProcessed", traceCookie);
-                    if (pendingCaptures.decrementAndGet() == 0) {
-                        cameraController.setPhotoProcessing(false);
-                        if(nearbySync!=null)nearbySync.requestSync();
-                    }
-                }
-            }, payload.optBoolean("doubleExposure", false));
+            KonoPendingCaptureStore.PendingCapture jpegTwin = createJpegTwin(pendingCapture, payload);
+            if (!pair && developmentHeld()) {
+                // Speed shooting: leave the shot journalled for recovery and answer the shutter right away.
+                pendingCaptureStore.queueRecovery(pendingCapture);
+                if (jpegTwin != null) pendingCaptureStore.queueRecovery(jpegTwin);
+                developmentWasHeld = true;
+                endAsyncTrace("KonoCaptureProcessed", traceCookie);
+                if (pendingCaptures.decrementAndGet() == 0) cameraController.setPhotoProcessing(false);
+                int waiting = pendingCaptureStore.recoverableCount();
+                Log.i("KonoHold", "held shot " + pendingCapture.id + ", waiting " + waiting);
+                call.resolve(new JSObject().put("held", true).put("captureId", pendingCapture.id).put("waiting", waiting));
+                return;
+            }
+            if (!payload.optBoolean("doubleExposure", false) && !payload.optString("requestId").isEmpty()) {
+                try { thumbnailExecutor.execute(() -> emitDevelopingPreview(pendingCapture, payload)); }
+                catch (java.util.concurrent.RejectedExecutionException ignored) { /* Preview work is optional. */ }
+            }
+            enqueueDevelopment(() -> replyToPhotoStackCapture(call, pendingCapture, captureMs, startedAt, pair, traceCookie), pair);
+            if (jpegTwin != null) enqueueDevelopment(() -> developJpegTwin(jpegTwin), false);
             },call.getBoolean("defocus",false),call.getString("focusDistance","closest")
         );
     }
 
+    /**
+     * JPG+RAW: the camera JPEG of the same exposure becomes its own photo next to the developed RAW.
+     * It is journalled like any capture, so a crash before it develops still recovers it.
+     */
+    private KonoPendingCaptureStore.PendingCapture createJpegTwin(KonoPendingCaptureStore.PendingCapture source, JSObject payload) {
+        if (!payload.optBoolean("rawKeepJpeg", false) || !KonoRawDeveloper.hasDng(source.rawFile)) return null;
+        try {
+            JSObject twinPayload = new JSObject(payload.toString());
+            twinPayload.remove("rawKeepJpeg");
+            twinPayload.put("requestId", "");
+            twinPayload.put("filename", payload.optString("filename", "photo.jpg").replaceFirst("(\\.[^.]+)?$", "-jpg$1"));
+            KonoPendingCaptureStore.PendingCapture twin = pendingCaptureStore.create(twinPayload);
+            java.nio.file.Files.copy(source.rawFile.toPath(), twin.rawFile.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            twin.exposureAt = source.exposureAt;
+            pendingCaptureStore.markCaptured(twin);
+            return twin;
+        } catch (Exception error) {
+            android.util.Log.w("KonoRaw", "Could not keep the JPEG next to the RAW", error);
+            return null;
+        }
+    }
+
+    private KonoPendingCaptureStore.PendingCapture createCleanTwin(KonoPendingCaptureStore.PendingCapture source, JSObject payload) {
+        if (payload.optBoolean("cleanTwin", false) || payload.optBoolean("doubleExposure", false)
+            || galleryStore.findByCaptureId(source.id) != null) return null;
+        try {
+            JSObject clean = KonoImageProcessor.withoutFrames(payload);
+            if (clean == null) return null;
+            clean.put("cleanTwin", true);
+            clean.remove("rawKeepJpeg");
+            clean.put("requestId", "");
+            clean.put("filename", payload.optString("filename", "photo.jpg").replaceFirst("(\\.[^.]+)?$", "-clean$1"));
+            KonoPendingCaptureStore.PendingCapture twin = pendingCaptureStore.create(clean);
+            java.nio.file.Files.copy(source.rawFile.toPath(), twin.rawFile.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            twin.exposureAt = source.exposureAt;
+            pendingCaptureStore.markCaptured(twin);
+            return twin;
+        } catch (Exception error) {
+            android.util.Log.w("KonoCapture", "Could not keep a frameless copy", error);
+            return null;
+        }
+    }
+
+    private void developJpegTwin(KonoPendingCaptureStore.PendingCapture twin) {
+        try {
+            JSObject response;
+            try { response = processPendingCapture(twin, 0, now()); }
+            catch (Exception processingError) {
+                response = savePendingCaptureRawFallback(twin, new PhotoStackTiming(0, now()), processingError);
+            }
+            notifyListeners("nativePhotoRecoveryComplete", response);
+        } catch (Exception error) {
+            pendingCaptureStore.markFailed(twin, error);
+        }
+    }
+
+    private void replyToPhotoStackCapture(PluginCall call, KonoPendingCaptureStore.PendingCapture capture,
+            long captureMs, long startedAt, boolean pair, int traceCookie) {
+        try {
+            call.resolve(developPhotoStackCapture(capture, captureMs, startedAt, pair, traceCookie));
+        } catch (Throwable error) {
+            // Throwable, not Exception: an OutOfMemoryError used to skip the reject and leave JS waiting forever.
+            Exception reported = error instanceof Exception ? (Exception)error : new Exception(String.valueOf(error.getMessage()), error);
+            try { pendingCaptureStore.markFailed(capture, reported); } catch (Throwable ignored) { }
+            call.reject(String.valueOf(error.getMessage()), reported);
+        }
+    }
+
+    // Keep cleanup separate from the fallback handler: the combined lambda produced invalid release DEX.
+    private JSObject developPhotoStackCapture(KonoPendingCaptureStore.PendingCapture capture,
+            long captureMs, long startedAt, boolean pair, int traceCookie) throws Exception {
+        try {
+            return processPhotoStackOrSaveOriginal(capture, captureMs, startedAt);
+        } finally {
+            if (pair) doubleExposureCaptureRunning.set(false);
+            endAsyncTrace("KonoCaptureProcessed", traceCookie);
+            if (pendingCaptures.decrementAndGet() == 0) {
+                cameraController.setPhotoProcessing(false);
+                if (nearbySync != null) nearbySync.requestSync();
+            }
+        }
+    }
+
+    private JSObject processPhotoStackOrSaveOriginal(KonoPendingCaptureStore.PendingCapture capture,
+            long captureMs, long startedAt) throws Exception {
+        try {
+            return processPendingCapture(capture, captureMs, startedAt);
+        } catch (Exception processingError) {
+            return savePendingCaptureRawFallback(capture, new PhotoStackTiming(captureMs, startedAt), processingError);
+        }
+    }
+
+    private void emitDevelopingPreview(KonoPendingCaptureStore.PendingCapture capture, JSObject payload) {
+        Bitmap thumbnail = null;
+        try {
+            thumbnail = ImageDecoder.decodeBitmap(ImageDecoder.createSource(capture.rawFile), (decoder, info, source) -> {
+                android.util.Size size = info.getSize();
+                float scale = Math.min(1f, 192f / Math.max(size.getWidth(), size.getHeight()));
+                decoder.setTargetSize(Math.max(1, Math.round(size.getWidth() * scale)), Math.max(1, Math.round(size.getHeight() * scale)));
+                decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+            });
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            if (!thumbnail.compress(Bitmap.CompressFormat.JPEG, 72, bytes)) return;
+            int width = Math.max(1, payload.optInt("width", thumbnail.getWidth()));
+            int height = Math.max(1, payload.optInt("height", thumbnail.getHeight()));
+            boolean landscape = thumbnail.getWidth() > thumbnail.getHeight();
+            notifyListeners("nativePhotoProcessingPreview", new JSObject()
+                .put("requestId", payload.optString("requestId")).put("captureId", capture.id)
+                .put("capturedAt", capture.metadata.optLong("capturedAt", capture.exposureAt))
+                .put("width", landscape ? Math.max(width, height) : Math.min(width, height))
+                .put("height", landscape ? Math.min(width, height) : Math.max(width, height))
+                .put("previewDataUrl", "data:image/jpeg;base64," + Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP)));
+        } catch (IOException | RuntimeException ignored) {
+            // Development may have already completed and reclaimed the source.
+        } finally {
+            if (thumbnail != null) thumbnail.recycle();
+        }
+    }
+
     @PluginMethod
     public void getDoubleExposureState(PluginCall call) {
+        if (!DOUBLE_EXPOSURE_AVAILABLE) {
+            call.resolve(new JSObject().put("pending",false).put("available",false));
+            return;
+        }
         processingExecutor.execute(() -> {
             try {
                 JSObject pair=doubleExposureStore.read();
-                if(pair!=null && pair.optInt("guideVersion",1)<2){
+                if(pair!=null && pair.optInt("guideVersion",1)<4){
                     JSObject first=galleryStore.findByCaptureId(pair.optString("firstId"));
                     if(first!=null)doubleExposureStore.updateGuide(pair,imageProcessor.exposureSensorLayer(doubleExposureStore.firstOriginal(first),pair.getJSObject("payload",new JSObject()),true));
                 }
-                call.resolve(doubleExposureStore.state().put("blocked",hasUnfinishedExposure()));
+                call.resolve(doubleExposureStore.state().put("blocked",hasUnfinishedExposure())
+                    .put("developing",doubleExposureCaptureRunning.get()));
             }
             catch(Exception error){call.reject(error.getMessage(),error);}
         });
@@ -813,6 +1219,11 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
 
     @PluginMethod
     public void resetDoubleExposure(PluginCall call) {
+        if (!DOUBLE_EXPOSURE_AVAILABLE) {
+            call.reject("Double exposure is currently disabled");
+            return;
+        }
+        if(doubleExposureCaptureRunning.get()){call.reject("Wait for the previous exposure to finish");return;}
         processingExecutor.execute(() -> {
             try {
                 JSObject pair=doubleExposureStore.read();
@@ -849,7 +1260,8 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
         JSObject payload=pair.getJSObject("payload",new JSObject());
         KonoImageProcessor.Result result=processPayload(payload,doubleExposureStore.firstOriginal(first),decodeBase64(payload.optString("lutBase64")),true);
         first=galleryStore.replace(first.getString("fileUrl"),first.getString("originalFileUrl"),result.data,
-            first.optString("filename"),first.optString("cameraName"),new JSObject().put("orientation",result.orientation),result.transparentData);
+            first.optString("filename"),first.optString("cameraName"),
+            new JSObject().put("orientation",result.orientation).put("cacheBust",System.currentTimeMillis()),result.transparentData);
         try {exportProcessedPhoto(result,first.optString("filename"),first.getLong("createdAt"));}catch(Exception error){android.util.Log.w("KonoDoubleExposure","First photo export pending",error);}
         notifyListeners("nativePhotoRecoveryComplete",new JSObject().put("item",first).put("saved",true));
         return first;
@@ -859,6 +1271,8 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
         if(!payload.optBoolean("doubleExposure",false))return null;
         if(galleryStore.findByCaptureId("double-"+capture.id)!=null)return null;
         JSObject pair=doubleExposureStore.read();
+        String expected=payload.optString("doubleExposureFirstId");
+        if(!expected.isEmpty() && (pair==null || !expected.equals(pair.optString("firstId"))))return null;
         int stage=KonoDoubleExposure.stage(pair==null?null:pair.optString("camera"),pair==null?null:pair.optString("firstId"),payload.optString("doubleExposureCamera"),capture.id);
         if(stage==2)return null;
         if(stage==0 && pair!=null){
@@ -869,11 +1283,8 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
         byte[] guide=stage==0?imageProcessor.exposureSensorLayer(original,payload,true):null;
         JSObject item=existing;
         if(item==null){
-            android.graphics.Bitmap preview=android.graphics.BitmapFactory.decodeByteArray(guide,0,guide.length);
-            if(preview==null)throw new IOException("Unable to create first-shot preview");
-            byte[] previewJpeg;
-            try {previewJpeg=KonoDoubleExposure.encode(preview,android.graphics.Bitmap.CompressFormat.JPEG);}finally{preview.recycle();}
-            item=galleryStore.write(previewJpeg,original,payload.optString("filename"),payload.optString("cameraName"),
+            if(guide==null)throw new IOException("First exposure is missing its gallery original");
+            item=galleryStore.write(guide,original,payload.optString("filename"),payload.optString("cameraName"),
                 new JSObject().put("captureId",capture.id).put("processing",true)
                     .put("capturedAt",payload.getLong("capturedAt"))
                     .put("processingLabel","Waiting for second exposure")
@@ -881,7 +1292,7 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
                     .put("editRecipe",cloudEditRecipe(payload)));
             pendingCaptureStore.markGalleryWritten(capture,item);
         }
-        if(stage==0)doubleExposureStore.first(original,item,payload,guide);
+        if(stage==0)doubleExposureStore.first(item,payload,guide);
         pendingCaptureStore.complete(capture);
         return completedCaptureResponse(item,false,captureMs,startedAt,null,null,false)
             .put("doubleExposure",doubleExposureStore.state()).put("deferredDevelopment",true);
@@ -894,18 +1305,33 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
         if(existing!=null){doubleExposureStore.clear();return new JSObject().put("item",existing).put("pending",false);}
         JSObject pair = doubleExposureStore.read();
         String camera = payload.optString("doubleExposureCamera");
+        String expected=payload.optString("doubleExposureFirstId");
+        if(!expected.isEmpty() && (pair==null || !expected.equals(pair.optString("firstId")))) {
+            // Recovery can find an already discarded pair. Keep the independently saved second photo.
+            return doubleExposureStore.state();
+        }
         if(pair==null || !camera.equals(pair.optString("camera")))throw new IOException("Missing first exposure");
         if(id.equals(pair.optString("firstId")))return doubleExposureStore.state();
         JSObject firstPayload = pair.getJSObject("payload",new JSObject());
         JSObject firstItem=developFirstExposure(pair);
         byte[] firstOriginal=doubleExposureStore.firstOriginal(firstItem);
         boolean mixed="minilux-gr".equals(camera);
-        byte[] a=mixed?exposureLayer(firstPayload,firstOriginal,decodeBase64(firstPayload.optString("lutBase64"))):imageProcessor.exposureSensorLayer(firstOriginal,firstPayload,false);
-        byte[] b=mixed?exposureLayer(payload,original,decodeBase64(payload.optString("lutBase64"))):imageProcessor.exposureSensorLayer(original,payload,false);
-        android.graphics.Bitmap combined = KonoDoubleExposure.blend(a,b,
-            payload.optInt("doubleExposureAngle")-firstPayload.optInt("doubleExposureAngle"));
+        int turn=payload.optInt("doubleExposureAngle")-firstPayload.optInt("doubleExposureAngle");
+        android.graphics.Bitmap combined;
+        if(mixed){
+            byte[] a=exposureLayer(firstPayload,firstOriginal,decodeBase64(firstPayload.optString("lutBase64")));
+            byte[] b=exposureLayer(payload,original,decodeBase64(payload.optString("lutBase64")));
+            combined=KonoDoubleExposure.blend(a,b,turn);
+        } else {
+            // Layers stay in memory: no PNG encode/decode between steps.
+            android.graphics.Bitmap a=imageProcessor.exposureSensorBitmap(firstOriginal,firstPayload,false), b;
+            try {b=imageProcessor.exposureSensorBitmap(original,payload,false);}
+            catch(Exception error){a.recycle();throw error;}
+            combined=KonoDoubleExposure.blend(a,b,turn);
+        }
         byte[] combinedOriginal;
-        try {combinedOriginal = KonoDoubleExposure.encode(combined,android.graphics.Bitmap.CompressFormat.PNG);}
+        // JPEG 98 instead of PNG: visually lossless, ~10x faster to write and read back.
+        try {combinedOriginal = KonoDoubleExposure.encode(combined,android.graphics.Bitmap.CompressFormat.JPEG,98);}
         catch(Exception error){combined.recycle();throw error;}
         KonoImageProcessor.Result result;
         if(mixed)result=imageProcessor.finishDoubleExposure(combined,firstPayload.getJSObject("filter",new JSObject()),firstPayload.getJSObject("overlaySelections",new JSObject()));
@@ -934,6 +1360,7 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
             if(pair!=null)response.put("doubleExposure",pair);
             pendingCaptureStore.complete(capture);
         } catch(Exception error) {
+            android.util.Log.w("KonoDoubleExposure","Second exposure failed; queued for recovery",error);
             pendingCaptureStore.markFailed(capture,error);
             pendingCaptureStore.queueRecovery(capture);
             recoveryComplete.set(false);
@@ -948,7 +1375,13 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
         long captureMs,
         long startedAt
     ) throws Exception {
+        // RAW mode: develop the DNG and colour-match it to the camera JPEG before anything reads the photo.
+        KonoRawDeveloper.developIfPresent(pendingCapture.rawFile);
         JSObject payload = pendingCapture.payload();
+        // Framed shots also get a clean copy (same look, no frame/overlay) as their own gallery photo.
+        // Made here, after any RAW develop, so it shares the developed image.
+        KonoPendingCaptureStore.PendingCapture cleanTwin = createCleanTwin(pendingCapture, payload);
+        if (cleanTwin != null) enqueueDevelopment(() -> developJpegTwin(cleanTwin), false);
         JSObject existing = galleryStore.findByCaptureId(pendingCapture.id);
         JSObject deferred=deferFirstExposure(pendingCapture,payload,existing,captureMs,startedAt);
         if(deferred!=null)return deferred;
@@ -970,6 +1403,8 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
             .put("orientation", result.orientation)
             .put("filterFilename", filterFilename(payload.getJSObject("filter", new JSObject())))
             .put("editRecipe", cloudEditRecipe(payload));
+        if (payload.optBoolean("testShot", false)) extras.put("testShot", true);
+        if (result.reducedFromFullResolution) extras.put("reducedFromFullResolution", true);
         long galleryStart = now();
         JSObject item = galleryStore.write(
             result.data,
@@ -998,10 +1433,13 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
             completedCaptureResponse(item, saved, captureMs, startedAt, result, metrics, false));
     }
 
+    // Keep exception-handler calls below six DEX register words. The release compiler
+    // emitted an invalid invoke-range when the two long values were passed separately.
+    private record PhotoStackTiming(long captureMs, long startedAt) {}
+
     private JSObject savePendingCaptureRawFallback(
         KonoPendingCaptureStore.PendingCapture pendingCapture,
-        long captureMs,
-        long startedAt,
+        PhotoStackTiming timing,
         Exception processingError
     ) throws Exception {
         JSObject payload = pendingCapture.payload();
@@ -1014,6 +1452,7 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
                 .put("capturedAt", payload.getLong("capturedAt"))
                 .put("filterFilename", filterFilename(payload.getJSObject("filter", new JSObject())))
                 .put("editRecipe", cloudEditRecipe(payload))
+                .put("testShot", payload.optBoolean("testShot", false))
                 .put("processingFallback", true)
                 .put("processingError", errorMessage(processingError));
             item = galleryStore.write(
@@ -1041,7 +1480,7 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
             photosSaveError = errorMessage(exportError);
         }
         JSObject metrics = new JSObject()
-            .put("captureMs", captureMs)
+            .put("captureMs", timing.captureMs())
             .put("inputBytes", original.length)
             .put("jpegBytes", original.length)
             .put("normalizedBytes", original.length)
@@ -1050,10 +1489,10 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
             .put("photosSaveError", photosSaveError)
             .put("processingError", errorMessage(processingError))
             .put("processingBackend", "raw-fallback")
-            .put("totalMs", Math.max(0, now() - startedAt))
+            .put("totalMs", Math.max(0, now() - timing.startedAt()))
             .put("platform", "android");
         pendingCaptureStore.complete(pendingCapture);
-        return completedCaptureResponse(item, saved, captureMs, startedAt, null, metrics, true);
+        return completedCaptureResponse(item, saved, timing.captureMs(), timing.startedAt(), null, metrics, true);
     }
 
     private JSObject completedCaptureResponse(
@@ -1085,7 +1524,7 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
     }
 
     private void schedulePendingCaptureRecovery() {
-        if (!appForeground || recoveryComplete.get() || !recoveryScheduled.compareAndSet(false, true)) return;
+        if (!appForeground || recoveryComplete.get() || developmentHeld() || !recoveryScheduled.compareAndSet(false, true)) return;
         lifecycleHandler.postDelayed(recoveryKick, Math.max(2500, developmentDelayMs()));
     }
 
@@ -1095,11 +1534,12 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
         for (KonoPendingCaptureStore.PendingCapture capture : pendingCaptureStore.listRecoverable()) {
             if (!appForeground || pendingCaptures.get() > 0 || developmentDelayMs() > 0) return;
             try {
+                if (!DOUBLE_EXPOSURE_AVAILABLE && capture.payload().optBoolean("doubleExposure",false)) continue;
                 JSObject response;
                 try {
                     response = processPendingCapture(capture, 0, now());
                 } catch (Exception processingError) {
-                    response = savePendingCaptureRawFallback(capture, 0, now(), processingError);
+                    response = savePendingCaptureRawFallback(capture, new PhotoStackTiming(0, now()), processingError);
                 }
                 notifyListeners("nativePhotoRecoveryComplete", response);
             } catch (Exception recoveryError) {
@@ -1276,6 +1716,38 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
     }
 
     @PluginMethod
+    public void pruneCameraSamples(PluginCall call) {
+        sampleSyncExecutor.execute(() -> {
+            try {
+                java.util.Set<String> keep = new java.util.HashSet<>();
+                com.getcapacitor.JSArray sources = call.getArray("keepSources");
+                if (sources != null) for (int i = 0; i < sources.length(); i++) keep.add(sources.getString(i));
+                if (keep.isEmpty()) { call.reject("Nothing to keep: refusing to clear all samples"); return; }
+                int deleted = cameraSamples().prune(keep, call.getString("version", ""));
+                Log.i("KonoSamples", "Pruned " + deleted + " unused sample files, kept sources=" + keep.size());
+                call.resolve(new JSObject().put("deleted", deleted));
+            } catch (Exception error) {
+                call.reject("Unable to prune camera samples", error);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void listFavoriteCameraSampleSources(PluginCall call) {
+        sampleSyncExecutor.execute(() -> {
+            try {
+                if (!cameraSampleWorkAllowed || !appForeground || pendingCaptures.get() > 0) {
+                    call.reject("Favorite samples paused for capture");
+                    return;
+                }
+                call.resolve(new JSObject().put("items", galleryStore.favoriteCameraSampleSources(call.getArray("visibleFavoriteIds"))));
+            } catch (Exception error) {
+                call.reject("Unable to read favorite sample sources", error);
+            }
+        });
+    }
+
+    @PluginMethod
     public void renderCameraSample(PluginCall call) {
         processingExecutor.execute(() -> {
             try {
@@ -1284,7 +1756,13 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
                 JSObject cached = samples.get(call.getString("key"));
                 if (!cached.optBoolean("missing", true)) { call.resolve(cached); return; }
                 String hash = call.getString("sourceHash");
-                byte[] input = samples.readSource(hash);
+                String favoriteUrl = call.getString("favoriteSourceFileUrl");
+                String favoriteDataUrl = call.getString("favoriteSourceDataUrl");
+                boolean localFavorite = favoriteUrl != null || favoriteDataUrl != null;
+                byte[] input = favoriteUrl != null
+                    ? KonoCameraSamples.readBounded(galleryStore.requireGalleryFile(favoriteUrl), KonoCameraSamples.SOURCE_LIMIT)
+                    : favoriteDataUrl != null ? decodeDataUrl(favoriteDataUrl) : samples.readSource(hash);
+                KonoCameraSamples.requireBytes(input, KonoCameraSamples.SOURCE_LIMIT);
                 JSObject payload = call.getObject("payload");
                 byte[] lut = decodeBase64(payload.getString("lutBase64"));
                 if (lut == null) throw new IOException("Missing sample LUT");
@@ -1300,7 +1778,7 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
                     frame = limitCameraSample(processPayload(framedPayload, input, lut, true));
                 }
                 if (!cameraSampleWorkAllowed || !appForeground || pendingCaptures.get()>0) throw new IOException("Sample paused");
-                call.resolve(samples.put(call.getString("key"), limitCameraSample(main), frame, hash));
+                call.resolve(samples.put(call.getString("key"), limitCameraSample(main), frame, hash, localFavorite));
             } catch (Exception error) { call.reject(error.getMessage(), error); }
             catch (OutOfMemoryError error) { call.reject("Not enough memory for camera sample"); }
             finally { KonoImageProcessor.setSampleCancellation(null); }
@@ -1332,10 +1810,15 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
         processingExecutor.execute(() -> {
             long startedAt = now();
             try {
-                byte[] input = decodeDataUrl(call.getString("dataUrl"));
+                JSObject filter = call.getObject("filter", new JSObject());
+                boolean lightroom = !save && fullStack && filter.optBoolean("lightroomEffects");
+                String source = lightroom ? call.getString("sourceFileUrl") : null;
+                byte[] input = source == null ? decodeDataUrl(call.getString("dataUrl")) : galleryStore.readGalleryFile(source);
                 byte[] lut = decodeBase64(call.getString("lutBase64"));
                 if (input == null || lut == null) throw new IOException("Missing photo or LUT data");
                 JSObject payload=call.getData();
+                if (lightroom) payload = new JSObject(payload.toString())
+                    .put("width", KonoLightroomEffects.MAX_SIDE).put("height", KonoLightroomEffects.MAX_SIDE);
                 if(!save && fullStack && call.getBoolean("previewFrameGeometry",false))payload=imageProcessor.framePreviewPayload(payload,call.getObject("filter"),call.getInt("maxSide",2800));
                 KonoImageProcessor.Result result = processPayload(payload, input, lut, fullStack);
                 boolean saved = save
@@ -1364,6 +1847,8 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
                 call.resolve(response);
             } catch (Exception error) {
                 call.reject(error.getMessage(), error);
+            } catch (OutOfMemoryError error) {
+                call.reject("Not enough memory to develop this photo.");
             }
         });
     }
@@ -1375,6 +1860,60 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
                 call.resolve(galleryStore.list(call.getInt("offset", 0), call.getInt("limit", 30)));
             } catch (Exception error) {
                 call.reject(error.getMessage(), error);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void getGalleryItemForViewer(PluginCall call) {
+        galleryExecutor.execute(() -> {
+            try {
+                JSObject item = galleryStore.findByField("id", call.getString("id"));
+                if (item != null) {
+                    File file = galleryStore.requireGalleryFile(item.optString("fileUrl"));
+                    if (file.isFile() && file.length() > 0) {
+                        call.resolve(new JSObject().put("item", item));
+                        return;
+                    }
+                }
+                call.resolve(new JSObject());
+            } catch (Exception error) {
+                call.reject(error.getMessage(), error);
+            }
+        });
+    }
+
+    /**
+     * Old photos (saved before thumbnails, or whose thumbnail failed) made the grid decode the full-size
+     * JPEG for every tile, slower the further back you scrolled. Make their thumbnails once, newest first,
+     * in the background, and tell the page in batches so open tiles switch to the small file.
+     */
+    private void scheduleThumbnailBackfill() {
+        thumbnailBackfillExecutor.execute(() -> {
+            try {
+                Thread.sleep(4000); // stay out of the way of app start and the first camera frames
+                java.util.List<String> ids = galleryStore.idsMissingThumbnails();
+                android.util.Log.i("KonoThumbBackfill", "missing=" + ids.size());
+                JSArray batch = new JSArray();
+                int done = 0;
+                long startedAt = SystemClock.elapsedRealtime();
+                for (String id : ids) {
+                    while (pendingCaptures.get() > 0) Thread.sleep(400); // never compete with a capture
+                    JSObject item = galleryStore.backfillThumbnail(id);
+                    if (item == null) continue;
+                    done += 1;
+                    batch.put(new JSObject().put("id", id).put("thumbnailFileUrl", item.optString("thumbnailFileUrl")));
+                    if (batch.length() >= 12) {
+                        notifyListeners("nativeGalleryThumbnails", new JSObject().put("items", batch));
+                        batch = new JSArray();
+                    }
+                }
+                if (batch.length() > 0) notifyListeners("nativeGalleryThumbnails", new JSObject().put("items", batch));
+                android.util.Log.i("KonoThumbBackfill", "made=" + done + " ms=" + (SystemClock.elapsedRealtime() - startedAt));
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            } catch (Exception error) {
+                android.util.Log.w("KonoThumbBackfill", "stopped", error);
             }
         });
     }
@@ -1449,15 +1988,34 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
     public void writeGalleryItem(PluginCall call) {
         galleryExecutor.execute(() -> {
             try {
+                String sdHash=call.getString("sdSourceHash");
+                String draftId=call.getString("sdDraftId");
                 byte[] data = decodeDataUrl(call.getString("dataUrl"));
                 if (data == null) throw new IOException("Missing gallery image");
-                byte[] original = decodeDataUrl(call.getString("originalDataUrl"));
                 JSObject extras=replacementExtras(call);
+                if(sdHash!=null) {
+                    sdPhotos().requireReadHash(sdHash);
+                    // Retrying the save of the same draft returns the stored record (no duplicate).
+                    JSObject same=draftId==null?null:galleryStore.findByField("sdDraftId",draftId);
+                    if(same!=null) {call.resolve(new JSObject().put("item",same));return;}
+                    // Every saved SD look is its own KONO gallery entry: the first keeps "sd-<hash>",
+                    // later versions get "sd-<hash>-v<N>". Earlier versions are never overwritten.
+                    java.util.List<JSObject> versions=galleryStore.sdVersions(sdHash);
+                    if(!versions.isEmpty() && !call.getBoolean("newVersion",false))throw new IOException("This photo was already imported. Edit its existing KONO gallery photo instead.");
+                    int revision=versions.isEmpty()?0:versions.get(0).optInt("sdRevision",0)+1;
+                    extras.put("captureId",revision==0?"sd-"+sdHash:"sd-"+sdHash+"-v"+revision);
+                    extras.put("sdRevision",revision).put("sdSourceHash",sdHash);
+                    // Unique, stable Photos name per version (idempotent retries reuse it).
+                    extras.put("sdExportName","kono-sd-"+sdHash+(revision>0?"-v"+revision:""));
+                    if(draftId!=null)extras.put("sdDraftId",draftId);
+                }
+                byte[] original = decodeDataUrl(call.getString("originalDataUrl"));
                 long capturedAt=call.getData().optLong("capturedAt");
                 if(capturedAt>0)extras.put("capturedAt",capturedAt);
                 if(call.getBoolean("importSource",false))extras.put("importSource",true);
                 byte[] transparent=decodeDataUrl(call.getString("transparentDataUrl"));
                 JSObject item = galleryStore.write(data, original, call.getString("filename"), call.getString("cameraName", "camera"), extras,transparent);
+                if(sdHash!=null)sdPhotos().remember(sdHash,false);
                 call.resolve(new JSObject().put("item", item));
             } catch (Exception error) {
                 call.reject(error.getMessage(), error);
@@ -1469,8 +2027,35 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
     public void deleteGalleryItem(PluginCall call) {
         galleryExecutor.execute(() -> {
             try {
-                cloudSyncManager.queueDeletion(call.getString("fileUrl"));
+                JSObject item = galleryStore.metadataFor(call.getString("fileUrl"));
+                if (item != null) cloudSyncManager.queueDeletion(item);
                 call.resolve(new JSObject().put("deleted", galleryStore.delete(call.getString("fileUrl"))));
+            } catch (Exception error) {
+                call.reject(error.getMessage(), error);
+            }
+        });
+    }
+
+    private final ExecutorService qrShareExecutor = Executors.newSingleThreadExecutor();
+
+    /** QR share: upload the chosen gallery photos right away and return a 7-day link plus its QR image. */
+    @PluginMethod
+    public void shareGalleryQr(PluginCall call) {
+        qrShareExecutor.execute(() -> {
+            try {
+                org.json.JSONArray urls = call.getArray("fileUrls");
+                if (urls == null || urls.length() == 0) throw new IOException("No photos to share");
+                java.util.List<File> files = new java.util.ArrayList<>();
+                java.util.List<String> names = new java.util.ArrayList<>();
+                for (int i = 0; i < urls.length(); i++) {
+                    File file = galleryStore.requireGalleryFile(urls.getString(i));
+                    files.add(file);
+                    names.add(file.getName());
+                }
+                org.json.JSONObject shared = KonoCloudSyncManager.shareForQr(getContext(), files, names);
+                String url = shared.getString("url");
+                call.resolve(new JSObject().put("url", url).put("count", shared.getInt("count"))
+                    .put("expiresAt", shared.getLong("expiresAt")).put("qr", KonoQrShare.qrDataUrl(url, 900)));
             } catch (Exception error) {
                 call.reject(error.getMessage(), error);
             }
@@ -1545,6 +2130,13 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
                 call.reject("Not enough memory to import this RAW photo. Try a smaller file.");
             }
         });
+    }
+
+    @PluginMethod // TEMP-RAWTEST
+    public void captureRawTest(PluginCall call) {
+        java.io.File dir = getContext().getExternalFilesDir("RawTest");
+        if (dir != null) dir.mkdirs();
+        cameraController.captureRawTest(dir, message -> call.resolve(new JSObject().put("message", message)));
     }
 
     @PluginMethod
@@ -1709,6 +2301,7 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
             activeVideoCameraName = call.getString("cameraName", "camera");
             activeVideoConfig = movingConfig(call, lut, false);
             JSObject recipe=new JSObject(call.getData().toString());
+            double aspect = recipe.optDouble("aspect", 0);
             recipe.put("filename",activeVideoFilename);
             if(recipe.getJSObject("filter",new JSObject()).optBoolean("singleUseLab")) {
                 recipe.put("lutBase64",Base64.encodeToString(getSingleUseLabLut(),Base64.NO_WRAP))
@@ -1718,7 +2311,7 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
             activeVideoRawFile = videoDeveloper.prepare(recipe);
             videoDeveloper.recording(true);
             boolean audio=getPermissionState("microphone")==PermissionState.GRANTED;
-            cameraController.startVideoRecording(activeVideoRawFile,audio, (state, error) -> {
+            cameraController.startVideoRecording(activeVideoRawFile, audio, aspect, (state, error) -> {
                 if (error != null) {
                     synchronized (KonoNativeBridgePlugin.this) {
                         activeVideoRawFile = null;
@@ -1814,9 +2407,31 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
         return processPayload(new JSObject(call.getData().toString()), input, lut, fullStack);
     }
 
+    /** Largest side used when a full-resolution develop runs out of memory (12 MP). */
+    static final int FULL_RESOLUTION_FALLBACK_SIDE = 4032;
+
     private KonoImageProcessor.Result processPayload(JSObject payload, byte[] input, byte[] lut, boolean fullStack) throws Exception {
+        try {
+            return processPayloadOnce(payload, input, lut, fullStack);
+        } catch (OutOfMemoryError outOfMemory) {
+            int width = payload.optInt("width", 2688), height = payload.optInt("height", 4032);
+            if (Math.max(width, height) <= FULL_RESOLUTION_FALLBACK_SIDE) throw outOfMemory;
+            // Never lose the photo: develop it again at 12 MP. The full-resolution original is kept either way.
+            System.gc();
+            double factor = FULL_RESOLUTION_FALLBACK_SIDE / (double) Math.max(width, height);
+            JSObject smaller = new JSObject(payload.toString())
+                .put("width", Math.max(1, (int) Math.round(width * factor)))
+                .put("height", Math.max(1, (int) Math.round(height * factor)));
+            KonoImageProcessor.Result result = processPayloadOnce(smaller, input, lut, fullStack);
+            result.reducedFromFullResolution = true;
+            android.util.Log.w("KonoCapture", "Full-resolution develop ran out of memory; developed at 12 MP");
+            return result;
+        }
+    }
+
+    private KonoImageProcessor.Result processPayloadOnce(JSObject payload, byte[] input, byte[] lut, boolean fullStack) throws Exception {
         if (lut == null) throw new IOException("Missing LUT data");
-        JSObject secondary=payload.getJSObject("doubleExposureRecipe");
+        JSObject secondary=DOUBLE_EXPOSURE_AVAILABLE ? payload.getJSObject("doubleExposureRecipe") : null;
         if(secondary!=null){
             JSObject first=new JSObject(payload.toString());first.remove("doubleExposureRecipe");
             byte[] a=exposureLayer(first,input,lut);
@@ -1843,7 +2458,8 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
                 .put("filters", new JSArray());
             effects = singleUseLabEffects();
         }
-        filter.put("highestQuality", payload.optBoolean("highestQuality", false));
+        // Full resolution saves at JPEG quality 100, like highest quality.
+        filter.put("highestQuality", payload.optBoolean("highestQuality", false) || payload.optBoolean("fullResolution", false));
         return imageProcessor.process(
             input,
             lut,
@@ -1895,6 +2511,7 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
     private void captureRaw(PluginCall call, RawCaptureConsumer consumer) {
         if (!reserveCapture(call)) return;
         cameraController.setHighestQuality(call.getBoolean("highestQuality", false));
+        cameraController.setRawMode(false); // this path hands back one JPEG directly
         try {
             File temporary = File.createTempFile("kono-raw-", ".jpg", getContext().getCacheDir());
             java.util.concurrent.atomic.AtomicLong rawExposureAt = new java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis());
@@ -2013,6 +2630,9 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
     }
 
     private void vibrate(String style) {
+        if (silentMode) return;
+        // Scripted tests (test-shots.sh tag-on): no buzz, so the phone can't shift between comparison frames.
+        if ("1".equals(systemProperty("debug.kono.nohaptics"))) return;
         Vibrator vibrator = systemVibrator();
         if (vibrator == null || !vibrator.hasVibrator()) return;
         if ("zoom".equals(style)) {
@@ -2044,6 +2664,7 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
     }
 
     private void vibrateLevelTick() {
+        if (silentMode) return;
         Vibrator vibrator = systemVibrator();
         if (vibrator == null || !vibrator.hasVibrator()) return;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -2056,11 +2677,16 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
     }
 
     private void emitNativeExposureFeedback(String source, long requestedAtElapsedMs) {
+        emitNativeExposureFeedback(source,requestedAtElapsedMs,"");
+    }
+
+    private void emitNativeExposureFeedback(String source, long requestedAtElapsedMs, String requestId) {
         long now = SystemClock.elapsedRealtime();
         lastLevelHapticAt = now + 900;
         vibrate("heavy");
         JSObject event = new JSObject()
             .put("source", source)
+            .put("requestId", requestId)
             .put("requestToExposureMs", Math.max(0, now - requestedAtElapsedMs))
             .put("exposureAtElapsedMs", now);
         notifyListeners("nativePhotoExposureStarted", event);
@@ -2252,6 +2878,8 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
     protected void handleOnPause() {
         cameraWakeFeedbackPending = true;
         appForeground = false;
+        if (cameraController != null) cameraController.setMeteringForeground(false);
+        if (cameraController != null) cameraController.setOrientationTracking(false);
         if(videoDeveloper!=null)videoDeveloper.foreground(false);
         if(activeVideoRawFile!=null)finishActiveVideo(null);
         if(githubUpdates!=null)githubUpdates.foreground(false);
@@ -2272,6 +2900,8 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
     protected void handleOnResume() {
         boolean fromBackground=!appForeground;
         appForeground = true;
+        if (cameraController != null) cameraController.setMeteringForeground(true);
+        if (cameraController != null) cameraController.setOrientationTracking(true);
         if(videoDeveloper!=null)videoDeveloper.foreground(true);
         if(githubUpdates!=null)githubUpdates.foreground(true);
         lifecycleHandler.post(this::drainDevelopmentQueue);
@@ -2293,6 +2923,210 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
             .put("cameraActive", cameraController != null && cameraController.isActive())
             .put("at", System.currentTimeMillis()));
         drainPendingHardwareShutter();
+        refreshDevelopmentHold();
+        emitDebugDeleteRange();
+        emitRawRecolorJob();
+    }
+
+    /** adb-only test cleanup, all native (one pass, no per-photo JS round trip). Resume the app after setting:
+     *   setprop debug.kono.deleterange tagged[:dry]          every shot taken while debug.kono.testshot was 1
+     *   setprop debug.kono.deleterange FROM_MS-TO_MS[:dry]   every photo whose createdAt is in the range
+     *  Only the shell can set debug.* properties, so no other app can trigger it. Logs under KonoDebugDelete. */
+    private String lastDebugDelete = "";
+    private void emitDebugDeleteRange() {
+        String value = systemProperty("debug.kono.deleterange");
+        if (value.isEmpty() || value.equals(lastDebugDelete)) return;
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("^(?:(tagged)|(\\d+)-(\\d+))(:dry)?$").matcher(value);
+        if (!m.matches()) { Log.w("KonoDebugDelete", "bad value " + value); return; }
+        boolean tagged = m.group(1) != null, dry = m.group(4) != null;
+        long from = tagged ? 0 : Long.parseLong(m.group(2)), to = tagged ? 0 : Long.parseLong(m.group(3));
+        if (!dry) lastDebugDelete = value;
+        galleryExecutor.execute(() -> {
+            try {
+                long start = SystemClock.elapsedRealtime();
+                java.util.List<JSObject> all = galleryStore.allItems();
+                java.util.List<JSObject> hits = new java.util.ArrayList<>();
+                for (JSObject item : all) {
+                    long created = item.optLong("createdAt", 0);
+                    if (tagged ? item.optBoolean("testShot", false) : created >= from && created <= to) hits.add(item);
+                }
+                // Undeveloped (held) shots live only in the pending journal: drop those too, no developing first.
+                java.util.List<KonoPendingCaptureStore.PendingCapture> pendingHits = new java.util.ArrayList<>();
+                if (pendingCaptureStore != null) for (KonoPendingCaptureStore.PendingCapture capture : pendingCaptureStore.listRecoverable()) {
+                    long created = capture.metadata.optLong("createdAt", 0);
+                    boolean test = false;
+                    try { test = capture.payload().optBoolean("testShot", false); } catch (Exception ignored) { }
+                    if (tagged ? test : created >= from && created <= to) pendingHits.add(capture);
+                }
+                Log.i("KonoDebugDelete", (dry ? "dry run " : "deleting ") + hits.size() + " of " + all.size()
+                    + (tagged ? " tagged" : " in range") + " + " + pendingHits.size() + " undeveloped");
+                if (dry) return;
+                for (KonoPendingCaptureStore.PendingCapture capture : pendingHits) pendingCaptureStore.discard(capture);
+                if (!pendingHits.isEmpty()) getActivity().runOnUiThread(this::refreshDevelopmentHold);
+                int deleted = 0, failed = 0;
+                for (JSObject item : hits) {
+                    try {
+                        cloudSyncManager.queueDeletion(item);
+                        if (galleryStore.delete(item.optString("fileUrl"))) deleted++; else failed++;
+                    } catch (Exception error) { failed++; }
+                }
+                Log.i("KonoDebugDelete", "done deleted=" + deleted + " failed=" + failed + " left=" + galleryStore.allItems().size()
+                    + " in " + (SystemClock.elapsedRealtime() - start) + " ms");
+                notifyListeners("nativeGalleryBulkDeleted", new JSObject().put("deleted", deleted));
+            } catch (Exception error) {
+                Log.e("KonoDebugDelete", "failed", error);
+            }
+        });
+    }
+
+    /** Live viewfinder look (colour only). {enabled:false} clears it. Built off the UI thread; drawing is GPU-only. */
+    @PluginMethod public void setPreviewLook(PluginCall call) {
+        if (!KonoPreviewLook.supported() || cameraController == null) { call.resolve(new JSObject().put("supported", false)); return; }
+        if (!call.getBoolean("enabled", true) || "off".equals(systemProperty("debug.kono.previewlook"))) {
+            cameraController.setPreviewLook(null);
+            call.resolve(new JSObject().put("supported", true).put("enabled", false));
+            return;
+        }
+        previewLookExecutor.execute(() -> {
+            try {
+                byte[] lut = decodeBase64(call.getString("lutBase64"));
+                if (lut == null) throw new IllegalArgumentException("Missing LUT");
+                Object effect = KonoPreviewLook.effect(lut, call.getFloat("intensity", 1f),
+                    call.getObject("effects", new JSObject()), call.getObject("filter", new JSObject()));
+                cameraController.setPreviewLook(effect);
+                Log.i("KonoPreviewLook", "look on: " + call.getObject("filter", new JSObject()).optString("name", "?")
+                    + " intensity " + call.getFloat("intensity", 1f));
+                call.resolve(new JSObject().put("supported", true).put("enabled", true));
+            } catch (Exception error) {
+                Log.w("KonoPreviewLook", "look preview failed", error);
+                cameraController.setPreviewLook(null);
+                call.reject(error.getMessage(), error);
+            }
+        });
+    }
+
+    // ---- One-off RAW recolour (adb) --------------------------------------------------------------------
+    // RAW photos developed before the fitting fix came out ~14% less colourful. The DNGs are gone, so the developed
+    // RAW original is corrected (re-fitted to its JPEG twin when one exists, else a correction learned from J+R
+    // pairs), then the photo is re-rendered with its saved recipe and swapped in the gallery and in Photos.
+    // Job: Android/data/com.konocam.app/files/RawRecolor/job.json {"items":[{"id","twinId"?}]} + pooled.lut,
+    // started with `setprop debug.kono.recolor run:<nonce>` and an app resume. Backups: RawRecolor/backup/<id>/.
+    private String lastRecolorNonce = "";
+
+    private File recolorDir() { return new File(getContext().getExternalFilesDir(null), "RawRecolor"); }
+
+    private void emitRawRecolorJob() {
+        String value = systemProperty("debug.kono.recolor");
+        if (!value.startsWith("run:") || value.equals(lastRecolorNonce)) return;
+        lastRecolorNonce = value;
+        try {
+            JSObject job = new JSObject(new String(readFile(new File(recolorDir(), "job.json")), java.nio.charset.StandardCharsets.UTF_8));
+            Log.i("KonoRecolor", "job with " + job.getJSONArray("items").length() + " photos");
+            notifyListeners("nativeRawRecolorJob", job, true);
+        } catch (Exception error) {
+            Log.e("KonoRecolor", "job unreadable", error);
+        }
+    }
+
+    private JSObject galleryItemById(String id) {
+        for (JSObject item : galleryStore.allItems()) if (id.equals(item.optString("id"))) return item;
+        return null;
+    }
+
+    /** Recipe and sizes for one photo, and whether it can be recoloured (RAW original, known framing). */
+    @PluginMethod public void rawRecolorInfo(PluginCall call) {
+        previewLookExecutor.execute(() -> {
+            try {
+                JSObject item = galleryItemById(call.getString("id", ""));
+                if (item == null) throw new IOException("No such photo");
+                File finalFile = galleryStore.requireGalleryFile(item.optString("fileUrl"));
+                File original = galleryStore.requireGalleryFile(item.optString("originalFileUrl"));
+                if (original.equals(finalFile)) throw new IOException("Photo has no separate original");
+                File backup = new File(new File(recolorDir(), "backup/" + item.optString("id")), "original.jpg");
+                File source = backup.isFile() ? backup : original;
+                String software = new androidx.exifinterface.media.ExifInterface(source).getAttribute(androidx.exifinterface.media.ExifInterface.TAG_SOFTWARE);
+                if (!"KONO CAM RAW".equals(software)) throw new IOException("Not a developed RAW (" + software + ")");
+                android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
+                o.inJustDecodeBounds = true;
+                android.graphics.BitmapFactory.decodeFile(source.getPath(), o);
+                android.graphics.BitmapFactory.Options f = new android.graphics.BitmapFactory.Options();
+                f.inJustDecodeBounds = true;
+                android.graphics.BitmapFactory.decodeFile(finalFile.getPath(), f);
+                call.resolve(new JSObject().put("item", item).put("originalWidth", o.outWidth).put("originalHeight", o.outHeight)
+                    .put("finalWidth", f.outWidth).put("finalHeight", f.outHeight));
+            } catch (Exception error) {
+                call.reject(error.getMessage(), error);
+            }
+        });
+    }
+
+    /** Backs up, corrects the RAW original, re-renders with the given look payload, swaps gallery + Photos. */
+    @PluginMethod public void recolorRawGalleryItem(PluginCall call) {
+        processingExecutor.execute(() -> {
+            long started = now();
+            android.graphics.Bitmap picture = null;
+            try {
+                String id = call.getString("id", "");
+                JSObject item = galleryItemById(id);
+                if (item == null) throw new IOException("No such photo");
+                File finalFile = galleryStore.requireGalleryFile(item.optString("fileUrl"));
+                File original = galleryStore.requireGalleryFile(item.optString("originalFileUrl"));
+                File backupDir = new File(recolorDir(), "backup/" + id);
+                File backupOriginal = new File(backupDir, "original.jpg"), backupFinal = new File(backupDir, "final.jpg");
+                if (!backupOriginal.isFile()) {
+                    if (!backupDir.isDirectory() && !backupDir.mkdirs()) throw new IOException("No backup folder");
+                    java.nio.file.Files.copy(original.toPath(), backupOriginal.toPath());
+                    java.nio.file.Files.copy(finalFile.toPath(), backupFinal.toPath());
+                }
+                picture = KonoRawDeveloper.decode(backupOriginal, 0);
+                float[] lut;
+                String twinId = call.getString("twinId", "");
+                String method;
+                JSObject twin = twinId.isEmpty() ? null : galleryItemById(twinId);
+                if (twin != null) {
+                    android.graphics.Bitmap reference = KonoRawDeveloper.decode(galleryStore.requireGalleryFile(twin.optString("originalFileUrl")), 256);
+                    android.graphics.Bitmap thumb = KonoRawDeveloper.areaScale(picture, reference.getWidth(), reference.getHeight());
+                    lut = KonoRawDeveloper.fitLut(thumb, reference);
+                    thumb.recycle(); reference.recycle();
+                    method = "twin";
+                } else {
+                    byte[] raw = readFile(new File(recolorDir(), "pooled.lut"));
+                    java.nio.FloatBuffer floats = java.nio.ByteBuffer.wrap(raw).order(java.nio.ByteOrder.LITTLE_ENDIAN).asFloatBuffer();
+                    lut = new float[floats.remaining()];
+                    floats.get(lut);
+                    if (lut.length != 33 * 33 * 33 * 3) throw new IOException("Bad pooled LUT");
+                    method = "pooled";
+                }
+                KonoRawDeveloper.applyLut(picture, lut);
+                File temp = new File(original.getPath() + ".recolor.tmp");
+                try (java.io.FileOutputStream out = new java.io.FileOutputStream(temp)) {
+                    if (!picture.compress(android.graphics.Bitmap.CompressFormat.JPEG, 98, out)) throw new IOException("Encode failed");
+                }
+                picture.recycle(); picture = null;
+                KonoRawDeveloper.copyExif(backupOriginal, temp);
+                if (!temp.renameTo(original)) { temp.delete(); throw new IOException("Could not replace original"); }
+                byte[] input = readFile(original);
+                byte[] look = decodeBase64(call.getString("lutBase64"));
+                KonoImageProcessor.Result result = processPayload(call.getData(), input, look, true);
+                galleryStore.replace(item.optString("fileUrl"), item.optString("originalFileUrl"), result.data,
+                    item.optString("filename"), item.optString("cameraName"), new JSObject().put("rawRecolored", method), result.transparentData);
+                boolean photos = false;
+                try { photos = canExportToSharedGallery() && galleryStore.overwriteInPhotos(item.optString("fileUrl")); }
+                catch (Exception error) { Log.w("KonoRecolor", "Photos copy not updated for " + id, error); }
+                Log.i("KonoRecolor", "recoloured " + item.optString("filename") + " (" + method + ", photos " + photos + ") in " + (now() - started) + " ms");
+                call.resolve(new JSObject().put("method", method).put("photos", photos));
+            } catch (Exception error) {
+                Log.w("KonoRecolor", "failed " + call.getString("id"), error);
+                call.reject(error.getMessage(), error);
+            } finally {
+                if (picture != null) picture.recycle();
+            }
+        });
+    }
+
+    @PluginMethod public void debugLog(PluginCall call) {
+        android.util.Log.i(call.getString("tag", "KonoDebug"), call.getString("message", ""));
+        call.resolve();
     }
 
     @Override
@@ -2316,6 +3150,8 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
         if (imageProcessor != null) processingExecutor.execute(imageProcessor::release);
         processingExecutor.shutdown();
         galleryExecutor.shutdown();
+        sdReadExecutor.shutdownNow();
+        thumbnailExecutor.shutdownNow();
     }
 
     private static void beginAsyncTrace(String name, int cookie) {

@@ -43,8 +43,9 @@
 .camera-browser__icon { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .camera-browser__grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(var(--camera-columns, 2), var(--camera-content-width, 1fr));
   grid-auto-rows: var(--camera-content-height);
+  justify-content: center;
   align-content: start;
   overflow-anchor: none;
   gap: var(--camera-browser-gap);
@@ -99,8 +100,11 @@
   transition: transform 280ms ease, width 280ms ease, height 280ms ease;
   pointer-events: none;
 }
-.camera-browser__photo { position:absolute;left:50%;top:50%;width:var(--camera-content-height);height:var(--camera-content-width);object-fit: cover;transform:translate(-50%,-50%) rotate(90deg); }
-.camera-browser__frame { position:absolute;left:25%;top:75%;width:calc(var(--camera-content-height) * .5 - 12px);height:calc(var(--camera-content-width) * .5 - 12px);object-fit: contain;object-position:center;transform:translate(-50%,-50%) rotate(90deg);transform-origin:center; }
+.camera-browser__photo { position:absolute;left:50%;top:50%;width:var(--camera-photo-width);height:var(--camera-photo-height);object-fit: cover;transform:translate(-50%,-50%) rotate(var(--camera-photo-angle,0deg)); }
+.camera-browser__art { position:absolute;inset:0;pointer-events:none; }
+.camera-browser__art--outgoing { animation:camera-preview-fade 620ms ease-in-out both; }
+@keyframes camera-preview-fade { to { opacity:0; } }
+.camera-browser__frame { position:absolute;left:25%;top:75%;width:calc(var(--camera-photo-width) * .5 - 12px);height:calc(var(--camera-photo-height) * .5 - 12px);object-fit: contain;object-position:center;transform:translate(-50%,-50%) rotate(var(--camera-photo-angle,0deg));transform-origin:center; }
 .camera-browser__name {
   position: absolute; top: 8px; left: 8px; right: 60px;
   font-size: clamp(12px, 2.5vw, 16px); font-weight: 500; line-height: 1.25;
@@ -143,10 +147,12 @@
   border-radius: 50%; background: #fff; color: #171717; pointer-events: auto;
   box-shadow: 0 3px 18px #0008; transition: transform 150ms ease;
 }
+.camera-browser .camera-browser__pick-sample[hidden] { display:none; }
 .camera-browser__pick-sample.is-active { transform: scale(1.2); }
 .camera-browser button:focus-visible { outline: 2px solid #fff; outline-offset: -3px; }
 .camera-browser :is(.camera-browser__rating-option, .camera-browser__pick-sample):focus-visible { outline-color: #000; }
 .camera-browser--rating :is(.camera-browser__grid, .camera-browser__card) { touch-action: none; }
 @media (prefers-reduced-motion: reduce) {
   .camera-browser__card-content, .camera-browser__pick-sample { transition: none; }
+  .camera-browser__art--outgoing { display:none; }
 }

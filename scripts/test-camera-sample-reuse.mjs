@@ -23,8 +23,8 @@ for(const size of [[800,1200],[1800,900],[1,1]]) {
   context.state.currentCameraOverlayImages={frame:[{naturalWidth:size[0],naturalHeight:size[1]}]};
   assert.equal(JSON.stringify(await context.cameraSampleRecipe(camera)),JSON.stringify(first),'Selected shooting overlays must not change sample identity');
 }
-assert.deepEqual(cameraSampleSize('camera-46'),{width:1024,height:1024});
-assert.deepEqual(cameraSampleSize('camera-25'),{width:1024,height:428});
+assert.deepEqual(cameraSampleSize('camera-46'),{width:320,height:320});
+assert.deepEqual(cameraSampleSize('camera-25'),{width:320,height:134});
 
 const originalSet=globalThis.setTimeout,originalClear=globalThis.clearTimeout,originalDocument=globalThis.document;
 const tasks=new Map();let next=0;

@@ -6,14 +6,37 @@ export const CAMERA_ZOOM_MODES = [
   {label:'50',factor:50/28,softness:.07},
   {label:'70',factor:70/28,softness:.07},
 ];
-export const EXPOSURE_PRIORITIES = ['shadow','normal','highlight'];
-export function nextExposurePriority(value) {
-  return EXPOSURE_PRIORITIES[(EXPOSURE_PRIORITIES.indexOf(value)+1)%3];
+// Keep saved mode IDs and the existing 0.7 EV spacing.
+// +3..-5 stops of 0.7 EV each (no +4/+5).
+export const EXPOSURE_PRIORITIES = ['shadow-max','shadow-plus','shadow','normal','highlight','highlight-plus','highlight-max','highlight-4','highlight-5','highlight-6','highlight-7'];
+export function exposureDetent(start, current, dy, visibleHeight) {
+  // Same finger distance per stop as before -4/-5 existed; the extra stops just sit further down.
+  const step = Math.max(24, Math.min(42, visibleHeight / 7));
+  const position = start + dy / step;
+  const margin = .5 + 4 / step;
+  if (position > current + margin) return Math.min(EXPOSURE_PRIORITIES.length - 1, Math.floor(position + 1 - margin));
+  if (position < current - margin) return Math.max(0, Math.ceil(position - 1 + margin));
+  return current;
+}
+export const STILL_ASPECTS = [['4:3',4/3],['16:9',16/9],['2.39:1',2.39],['1:1',1],['1.19:1',1.19]];
+export function fitStillViewfinder(width, height, aspect, aperture) {
+  const landscape = width > height;
+  const long = Math.max(1, Math.min(Math.max(width, height) - 48, Math.min(width, height) / .75));
+  const imageLong = Math.min(long, long * .75 / aspect);
+  const size = aperture ?? {width: imageLong * aspect, height: imageLong};
+  const [w, h] = landscape ? [size.height, size.width] : [size.width, size.height];
+  return {left: (width - w) / 2, top: (height - h) / 2, width: w, height: h};
+}
+export function exposureScalePosition(x, y, angle, width, height) {
+  const offset = cameraRelativeDelta(-40, 0, -angle);
+  const sideways = angle % 180 !== 0;
+  const [rx, ry] = sideways ? [113, 20] : [20, 113];
+  const clamp = (value, size, radius) => size < radius * 2 ? size / 2 : Math.max(radius, Math.min(size - radius, value));
+  return {x:clamp(x + offset.x, width, rx), y:clamp(y + offset.y, height, ry)};
 }
 export function captureQualityForZoom(highestQuality,index,zoomQuality=false) {return Boolean(highestQuality || zoomQuality && index>=2);}
 
 const icons={
-  exposure:'M12 3v18M12 5a7 7 0 1 0 0 14ZM5 5l1.5 1.5M17.5 17.5 19 19',
   flash:'m13 2-9 12h7l-1 8 10-13h-7z',
   zoom:'M4 4h6M4 4v6M20 4h-6M20 4v6M4 20h6M4 20v-6M20 20h-6M20 20v-6',
   video:'M3 6h12v12H3ZM15 10l6-4v12l-6-4',
@@ -31,7 +54,7 @@ export function createQuickCameraSettings({read,onChange,onVisibility}) {
   close.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>';
   const grid=document.createElement('div');grid.className='quick-camera-settings__grid';
   const buttons=new Map();
-  for(const [id,label] of [['exposure','Normal EV'],['flash','Flash'],['zoom','50 mm max'],['focus','Out of focus'],['grain','Low-light grain'],['video','Video']]) {
+  for(const [id,label] of [['flash','Flash'],['zoom','50 mm max'],['focus','Out of focus'],['grain','Low-light grain'],['video','Video']]) {
     const button=document.createElement('button');button.type='button';button.dataset.setting=id;
     button.className='quick-camera-settings__tile';
     button.innerHTML=`<div class="quick-camera-settings__content"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${icons[id]}"/></svg><span>${label}</span><strong class="quick-camera-settings__state"></strong></div>`;
@@ -51,14 +74,9 @@ export function createQuickCameraSettings({read,onChange,onVisibility}) {
   },true);
   function refresh() {
     const value=read();
-    const exposure=buttons.get('exposure');
-    exposure.querySelector('span').textContent={shadow:'Shadow priority',normal:'Normal EV',highlight:'Highlight priority'}[value.exposure]||'Normal EV';
-    exposure.dataset.active=String(value.exposure!=='normal');
-    exposure.querySelector('strong').textContent=value.exposure==='normal'?'NORMAL':'PRIORITY ON';
-    exposure.setAttribute('aria-label',`${exposure.querySelector('span').textContent}. Tap to cycle exposure priority.`);
     for(const [id,enabled] of [['flash',value.flash],['zoom',value.zoom70],['focus',value.defocus],['grain',value.grain],['video',value.video]]) {
       buttons.get(id).setAttribute('aria-pressed',String(Boolean(enabled)));
-      buttons.get(id).querySelector('strong').textContent=id==='zoom'?(enabled?'70 MM':'50 MM'):(enabled?'ON':'OFF');
+      buttons.get(id).querySelector('strong').textContent=id==='zoom'?(enabled?'70 MM':'50 MM'):id==='flash'&&value.flashTtl?'TTL':(enabled?'ON':'OFF');
     }
     buttons.get('zoom').querySelector('span').textContent=value.zoom70?'70 mm max':'50 mm max';
     buttons.get('video').title='Native video. Long press to start/end; tap to pause/resume. Photographic look, without paper frames.';

@@ -454,10 +454,55 @@ body.gallery-two-column .mobile-gallery__item img {
   transform: none;
 }
 
+.mobile-gallery__item button[data-gallery-video]::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  border-block: 9px solid transparent;
+  border-left: 15px solid var(--ui-accent);
+  filter: drop-shadow(0 1px 3px #000a);
+  pointer-events: none;
+  z-index: 2;
+}
+
 .mobile-gallery__item.is-processing img {
   filter: blur(10px) saturate(0.85);
   opacity: 0.78;
   transform: scale(1.035);
+}
+
+.mobile-gallery__item[data-developing-capture] img,
+.mobile-gallery__item .mobile-gallery__developing-preview {
+  filter: blur(9px) saturate(.86);
+  object-fit: cover;
+  opacity: 1;
+  transform: scale(1.045);
+  pointer-events: none;
+}
+.mobile-gallery__developing-preview.is-revealing {
+  animation: gallery-develop-reveal 280ms ease-out forwards;
+}
+.mobile-gallery__video-progress {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  padding: .35rem .55rem;
+  border-radius: .35rem;
+  background: rgb(0 0 0 / 70%);
+  color: #fff;
+  font-size: .75rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+@keyframes gallery-develop-reveal {
+  to { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mobile-gallery__developing-preview.is-revealing { animation-duration: 1ms; }
 }
 
 .mobile-gallery__item.is-selected img {
@@ -583,6 +628,194 @@ body.viewfinder-expanded #processedCanvas {
   object-fit: contain !important;
 }
 
+.expanded-camera-controls { display: none; }
+.expanded-camera-controls .expanded-camera-extra { display: none; }
+body.viewfinder-expanded:not(.quick-camera-settings-open):not(.video-mode-active) .expanded-camera-controls {
+  display: flex;
+  gap: 6px;
+  position: absolute;
+  top: max(8px, env(safe-area-inset-top));
+  left: max(8px, env(safe-area-inset-left));
+  z-index: 8;
+}
+.expanded-camera-controls button {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 1px solid #ffffff40;
+  border-radius: 50%;
+  background: #101010b8;
+  color: #fff;
+  pointer-events: auto;
+}
+.expanded-camera-controls svg { transform: rotate(var(--gallery-icon-angle, 0deg)); }
+.expanded-camera-controls button[aria-pressed="true"] { background: #fff; color: #151515; }
+.expanded-camera-controls button:disabled { opacity: .5; }
+.expanded-camera-controls button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+@media (orientation: landscape) {
+  body.viewfinder-expanded .expanded-camera-controls { flex-direction: column; }
+  html[data-gallery-display-turn="270"] body.viewfinder-expanded .expanded-camera-controls {
+    left: auto;
+    right: max(8px, env(safe-area-inset-right));
+  }
+}
+
+/* In the portrait-locked WebView, the top and bottom strips become side rails. */
+body.edge-viewfinder .camera-shell {
+  --finder-frame-height: min(calc(100dvh - 48px), calc(100vw / .75));
+  --finder-frame-width: calc(var(--finder-frame-height) * .75);
+  --finder-gutter: calc((100dvh - var(--finder-frame-height)) / 2);
+}
+body.viewfinder-expanded.edge-viewfinder .camera-device-frame .camera-preview-slot {
+  inset: 0 !important;
+  width: var(--finder-width, var(--finder-frame-width)) !important;
+  height: var(--finder-height, var(--finder-frame-height)) !important;
+  margin: auto !important;
+  transform: none !important;
+}
+body.viewfinder-expanded.edge-viewfinder:not(.quick-camera-settings-open):not(.video-mode-active) .expanded-camera-controls {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-rows: minmax(0, 1fr);
+  gap: 2px;
+  inset: auto 0 0;
+  height: var(--finder-gutter);
+  box-sizing: border-box;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  direction: rtl;
+}
+body.edge-viewfinder .expanded-camera-controls .expanded-camera-extra { display: grid; place-items: center; }
+body.edge-viewfinder :is(.expanded-camera-controls, .viewfinder-left-controls) button {
+  display: grid;
+  place-items: center;
+  direction: ltr;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: #fff;
+  padding: 0;
+  pointer-events: auto;
+  opacity: .48;
+}
+body.edge-viewfinder :is(.expanded-camera-controls, .viewfinder-left-controls) button:is([aria-pressed="true"], :focus-visible) {
+  background: transparent;
+  color: #fff;
+  opacity: .86;
+}
+body.edge-viewfinder :is(.expanded-camera-controls, .viewfinder-left-controls) button:active { background: #fff2; }
+body.edge-viewfinder .expanded-camera-controls button:disabled { opacity: .25; }
+body.edge-viewfinder :is(.expanded-camera-controls, .viewfinder-left-controls) svg { width: 17px; height: 17px; }
+#viewfinderSilentButton svg { transform: rotate(var(--gallery-icon-angle, 0deg)); }
+body.edge-viewfinder #viewfinderSilentButton[aria-pressed="true"] { color: #ffbf59; opacity: 1; }
+#expandedZoomLabel {
+  grid-column: 6;
+  justify-self: center;
+}
+#expandedZoomLabel span {
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  transform: rotate(var(--gallery-icon-angle, 0deg));
+}
+#viewfinderSilentButton { grid-column: 5; grid-row: 1; }
+#viewfinderBurstButton { grid-column: 4; grid-row: 1; }
+#viewfinderBurstButton span {
+  font: 700 8px/1 sans-serif;
+  white-space: nowrap;
+  transform: rotate(var(--gallery-icon-angle, 0deg));
+}
+#viewfinderBurstButton strong { display: block; margin-top: 2px; font-size: 10px; }
+body.edge-viewfinder #viewfinderBurstButton[aria-pressed="true"] { color: #ffbf59; opacity: 1; }
+body.edge-viewfinder #viewfinderBurstButton:disabled { opacity: .35; }
+body.edge-viewfinder .expanded-camera-controls button:focus-visible { outline-offset: -2px; }
+.viewfinder-left-controls { display: none; }
+body.edge-viewfinder .viewfinder-left-controls {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0,1fr));
+  grid-template-rows: minmax(0,1fr);
+  align-items: center;
+  position: absolute;
+  inset: 0 0 auto;
+  height: var(--finder-gutter);
+  z-index: 8;
+}
+#viewfinderAspectButton span {
+  color: #fff;
+  font-size: clamp(6px, calc(var(--finder-gutter) / 5), 9px);
+  font-weight: 700;
+  white-space: nowrap;
+  line-height: 1;
+  letter-spacing: 0;
+  font-variant-numeric: tabular-nums;
+  transform: rotate(var(--gallery-icon-angle, 0deg));
+}
+.viewfinder-exposure-scale {
+  display: grid;
+  grid-template-rows: repeat(11, 1fr);
+  place-items: center;
+  position: fixed;
+  left: var(--exposure-x, 50vw);
+  top: var(--exposure-y, 50vh);
+  z-index: 9;
+  width: 34px;
+  height: 220px;
+  padding: 5px 0;
+  border-radius: 12px;
+  background: #000c;
+  color: #fff;
+  font: 700 11px/1 monospace;
+  transform: translate(-50%, -50%) rotate(var(--gallery-icon-angle, 0deg));
+  pointer-events: none;
+}
+.viewfinder-exposure-scale[hidden] { display: none; }
+.viewfinder-exposure-scale span { opacity: .45; }
+.viewfinder-exposure-scale[data-detent="0"] span:nth-child(1),
+.viewfinder-exposure-scale[data-detent="1"] span:nth-child(2),
+.viewfinder-exposure-scale[data-detent="2"] span:nth-child(3),
+.viewfinder-exposure-scale[data-detent="3"] span:nth-child(4),
+.viewfinder-exposure-scale[data-detent="4"] span:nth-child(5),
+.viewfinder-exposure-scale[data-detent="5"] span:nth-child(6),
+.viewfinder-exposure-scale[data-detent="6"] span:nth-child(7),
+.viewfinder-exposure-scale[data-detent="7"] span:nth-child(8),
+.viewfinder-exposure-scale[data-detent="8"] span:nth-child(9),
+.viewfinder-exposure-scale[data-detent="9"] span:nth-child(10),
+.viewfinder-exposure-scale[data-detent="10"] span:nth-child(11) { opacity: 1; color: #ffbf59; }
+body.quiet-viewfinder :is(.expanded-camera-controls,.viewfinder-left-controls) { opacity: .30; }
+body.quiet-viewfinder :is(.expanded-camera-controls button,#expandedZoomLabel) { opacity: 1; }
+@media (orientation: landscape) {
+  body.edge-viewfinder .camera-shell {
+    --finder-frame-width: min(calc(100vw - 48px), calc(100dvh / .75));
+    --finder-frame-height: calc(var(--finder-frame-width) * .75);
+    --finder-gutter: calc((100vw - var(--finder-frame-width)) / 2);
+  }
+  body.viewfinder-expanded.edge-viewfinder:not(.quick-camera-settings-open):not(.video-mode-active) .expanded-camera-controls {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: repeat(4, minmax(0, 1fr));
+    inset: 0 0 0 auto;
+    width: var(--finder-gutter);
+    height: auto;
+    direction: ltr;
+  }
+  body.edge-viewfinder .camera-shell .viewfinder-left-controls {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: repeat(7,minmax(0,1fr));
+    inset: 0 auto 0 0;
+    width: var(--finder-gutter);
+    height: auto;
+  }
+  body.edge-viewfinder #expandedZoomLabel { grid-column: 1; grid-row: 1; }
+  body.edge-viewfinder #viewfinderSilentButton { grid-column: 1; grid-row: 2; }
+  body.edge-viewfinder #viewfinderBurstButton { grid-column: 1; grid-row: 3; }
+}
+
 .gallery-viewer__stage {
   align-items: center;
   display: grid;
@@ -595,7 +828,7 @@ body.viewfinder-expanded #processedCanvas {
   overflow: hidden;
 }
 
-body.viewfinder-expanded.square-viewfinder .camera-preview-slot {
+body.viewfinder-expanded.square-viewfinder:not(.edge-viewfinder) .camera-preview-slot {
   inset: 50% auto auto 50% !important;
   width: min(100vw, 100svh) !important;
   height: min(100vw, 100svh) !important;
@@ -676,6 +909,31 @@ body.viewfinder-expanded.square-viewfinder #cameraPreview {
   filter: grayscale(1) blur(14px) brightness(0.78);
 }
 
+.gallery-viewer__progress:not([hidden]) {
+  position: absolute;
+  inset: auto 12px 12px;
+  z-index: 3;
+  margin-inline: auto;
+  max-width: 260px;
+  display: grid;
+  gap: 6px;
+  padding: 8px 12px;
+  background: #101010e8;
+  color: #fff;
+  font-size: 13px;
+  pointer-events: none;
+}
+
+.gallery-viewer__progress progress {
+  width: 100%;
+  height: 4px;
+  accent-color: var(--accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gallery-viewer__progress progress { display: none; }
+}
+
 @media (orientation: landscape) and (min-width: 480px) {
   .gallery-viewer {
     grid-template-columns: minmax(0, 1fr) clamp(190px, 23vw, 260px);
@@ -686,6 +944,33 @@ body.viewfinder-expanded.square-viewfinder #cameraPreview {
     border-top: 0;
     border-left: 1px solid var(--ui-line);
     overflow-y: auto;
+  }
+}
+
+.gallery-viewer.is-photo-only {
+  background: #000;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  padding: 0;
+}
+
+.gallery-viewer.is-photo-only :is(.gallery-viewer__dock, .gallery-delete-button) {
+  display: none;
+}
+
+.gallery-viewer.is-photo-only img {
+  background: #000;
+}
+
+@media (orientation: portrait) {
+  .gallery-viewer.is-photo-only img.is-landscape {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 100dvh;
+    height: 100dvw;
+    max-width: none;
+    max-height: none;
+    transform: translate(-50%, -50%) rotate(var(--photo-only-turn, 90deg));
   }
 }
 
@@ -1392,13 +1677,16 @@ body.android-platform .android-cloud-sync-settings {
     background: var(--ui-bg);
     display: block;
     inset: 0;
+    /* Stay a scroll box: falling back to overflow:visible jumped a scrolled gallery to the top and
+       re-rendered its first rows empty (black) just as it slid away. hidden keeps scrollTop. */
+    overflow: hidden;
     pointer-events: none;
     position: fixed;
     will-change: transform;
     z-index: 40;
   }
 
-  body.camera-mode-active.camera-gallery-peek .mobile-gallery {
+  body.camera-mode-active:is(.camera-gallery-peek, .camera-gallery-deferred) .mobile-gallery {
     background: var(--ui-bg);
     display: block;
     inset: 0;
@@ -2300,17 +2588,14 @@ body.android-platform .android-cloud-sync-settings {
 .visual-level-guide.is-level .visual-level-guide__center {background:#ff173b;opacity:.6;}
 .visual-level-guide[hidden], body:not(.viewfinder-expanded) .visual-level-guide {display:none;}
 
-/* Keep the opaque gallery surface, but reveal its contents only in the final layout. */
-body.gallery-orientation-pending .mobile-gallery > *,
-body.gallery-return-rotated .mobile-gallery > *,
-body.gallery-rotation-enabled.camera-gallery-peek:not(.camera-gallery-deferred) .mobile-gallery > * {
+body.gallery-return-rotated .mobile-gallery > * {
   opacity: 0;
 }
 #galleryCount { display:none!important; }
 .camera-sample-picker-back { min-width:100px;min-height:150px;font-size:42px;color:#fff;background:#000;border:0; }
 body.camera-sample-picker .mobile-gallery__selection-bar,
 body.camera-sample-picker .mobile-gallery__header { display:none!important; }
-#galleryCameraButton,#gallerySettingsButton { color:#fff;min-width:44px;min-height:44px;display:inline-flex;align-items:center;justify-content:center; }
+#galleryBirdseyeButton,#galleryCameraButton,#gallerySettingsButton { color:#fff;min-width:44px;min-height:44px;display:inline-flex;align-items:center;justify-content:center; }
 #galleryCloudSyncProgress { color:var(--ui-accent); }
 #galleryCloudSyncProgress {color:var(--ui-text);}
 #galleryCloudSyncProgress::before {display:none;}
@@ -2318,6 +2603,10 @@ body.style-preview-open .gallery-viewer,
 body.style-preview-opening .gallery-viewer {visibility:hidden;pointer-events:none;}
 #galleryGrid .mobile-gallery__item button {touch-action:pan-y;}
 body.camera-gallery-deferred:not(.gallery-camera-returning) .image-workspace {visibility:hidden;}
+html:has(body:is(.camera-gallery-deferred, .mobile-gallery-active):not(.gallery-camera-returning)) {
+  background-color: var(--ui-bg, #000) !important;
+}
+#mobileGallery { background-color: var(--ui-bg, #000); }
 @media(orientation:landscape) {
   body.gallery-rotation-enabled #galleryGrid .mobile-gallery__item button {touch-action:pan-x;}
 }
@@ -2392,21 +2681,100 @@ body:not(.camera-sample-picker) .camera-sample-picker-back {display:none!importa
   }
 }
 .gallery-hold-menu {position:fixed;inset:0;z-index:150;pointer-events:none;}
-.sd-card-browser {position:fixed;inset:0;width:100%;height:100%;max-width:none;max-height:none;margin:0;padding:12px;box-sizing:border-box;border:0;background:#080808;color:#fff;overflow:auto;}
+/* SD card browser: same black surface, typography, accent and targets as Cameras/gallery. */
+.sd-card-browser {position:fixed;inset:0;width:100%;height:100%;height:100dvh;max-width:none;max-height:none;margin:0;
+  padding:0 max(12px,env(safe-area-inset-right)) max(12px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left));
+  box-sizing:border-box;border:0;outline:none;border-radius:0;background:#000;color:var(--ui-text,#f2eadb);font:inherit;font-family:var(--ui-font,inherit);overflow:auto;overscroll-behavior:contain;}
+.sd-card-browser::backdrop {background:#000;}
 .sd-card-browser header,.sd-card-browser__controls {display:flex;flex-wrap:wrap;align-items:center;gap:8px;}
-.sd-card-browser header {position:sticky;top:-12px;background:#080808;z-index:2;padding:8px 0;}
-.sd-card-browser h2 {font:inherit;letter-spacing:.12em;margin:0 auto 0 0;}
-.sd-card-browser button,.sd-card-browser select {min-height:44px;background:#202020;color:#fff;border:1px solid #ffffff38;border-radius:8px;padding:10px;font:inherit;}
-.sd-card-browser button:disabled {opacity:.45;}
-.sd-card-browser button:focus-visible,.sd-card-browser select:focus-visible {outline:2px solid var(--ui-accent,#c28538);}
-.sd-card-browser__grid {display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:12px;touch-action:pan-y;}
-.sd-card-browser__card {min-width:0;display:flex;flex-direction:column;gap:8px;overflow:hidden;}
-.sd-card-browser__card img {width:100%;aspect-ratio:1;object-fit:contain;background:#151515;}
-.sd-card-browser__card span {overflow-wrap:anywhere;font-size:.8rem;}
-.sd-card-browser__editor>img {width:100%;height:calc(100dvh - 220px);object-fit:contain;}
-.sd-card-browser__actions {position:fixed;left:12px;right:12px;bottom:max(12px,env(safe-area-inset-bottom));padding:12px;background:#292929;box-shadow:0 0 0 100vmax #0009;border-radius:12px;z-index:3;}
+.sd-card-browser header {position:sticky;top:0;background:#000;z-index:2;padding:max(10px,env(safe-area-inset-top)) 0 10px;}
+.sd-card-browser h2 {font:inherit;font-weight:600;font-size:13px;letter-spacing:.18em;margin:0 auto 0 0;color:var(--ui-text,#f2eadb);}
+.sd-card-browser h3 {font:inherit;font-size:clamp(16px,4.4vw,20px);font-weight:500;margin:0 0 4px;}
+.sd-card-browser p[role="status"] {margin:0 0 12px;font-size:13px;line-height:1.35;color:var(--ui-muted,#928a7f);}
+.sd-card-browser button,.sd-card-browser select {min-height:44px;background:transparent;color:var(--ui-text,#f2eadb);border:1px solid var(--ui-line-strong,rgba(242,234,219,.24));
+  border-radius:var(--ui-radius,9px);padding:10px 14px;font:inherit;font-size:14px;-webkit-tap-highlight-color:transparent;}
+.sd-card-browser select {appearance:none;-webkit-appearance:none;background:#000;}
+.sd-card-browser button:active {background:var(--ui-surface-soft,#111);}
+.sd-card-browser button:disabled {opacity:.4;}
+.sd-card-browser .sd-card-browser__primary {background:var(--ui-accent,#c28538);border-color:var(--ui-accent,#c28538);color:#000;font-weight:600;}
+.sd-card-browser .sd-card-browser__primary:disabled {background:transparent;color:var(--ui-text,#f2eadb);border-color:var(--ui-line-strong,rgba(242,234,219,.24));}
+.sd-card-browser button:focus-visible,.sd-card-browser select:focus-visible {outline:2px solid var(--ui-accent,#c28538);outline-offset:2px;}
+.sd-card-browser__grid {display:grid;grid-template-columns:minmax(0,1fr);gap:12px;touch-action:pan-y;}
+.sd-card-browser .sd-card-browser__card {min-width:0;display:flex;flex-direction:column;gap:0;overflow:hidden;background:transparent;border:0;border-radius:0;padding:0;user-select:none;-webkit-touch-callout:none;}
+.sd-card-browser .sd-card-browser__card:has(span) {padding:12px 0;border-bottom:1px solid var(--ui-line,rgba(242,234,219,.14));text-align:left;}
+.sd-card-browser__card img {display:block;width:100%;height:auto;object-fit:contain;background:#000;}
+.sd-card-browser__card span {overflow-wrap:anywhere;font-size:14px;}
+.sd-card-browser__stage {position:relative;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;touch-action:pan-y;}
+.sd-card-browser__stage>img {display:block;width:100%;height:100%;object-fit:contain;background:#000;-webkit-user-drag:none;}
+.sd-card-browser__stage>img+img {position:absolute;inset:0;}
+.sd-card-browser__badge {position:absolute;top:10px;left:10px;padding:4px 8px;font-size:11px;font-weight:600;letter-spacing:.14em;color:#000;background:var(--ui-accent,#c28538);border-radius:4px;pointer-events:none;}
+.sd-card-browser__controls {padding-top:12px;}
+.sd-card-browser__controls>* {flex:1 1 calc(50% - 8px);}
+.sd-card-browser__actions {position:fixed;left:12px;right:12px;bottom:max(12px,env(safe-area-inset-bottom));padding:12px;background:var(--ui-surface,#080808);border:1px solid var(--ui-line,rgba(242,234,219,.14));box-shadow:0 0 0 100vmax #000b;border-radius:14px;z-index:3;}
 .sd-card-browser__actions button {display:block;width:100%;margin:8px 0;}
+.sd-card-browser__source-choice {padding:20px 0;}
+.sd-card-browser__source-choice button {display:block;width:100%;margin:12px 0;min-height:64px;text-align:left;}
 .sd-card-browser [hidden] {display:none!important;}
+/* Landscape photo strip, like the gallery: the header stays on the phone's physical top edge as a side rail
+   (left when turned left, right when turned right) and the photos fill the rest at full height, scrolling sideways. */
+@media (orientation: landscape) and (max-width: 1100px) {
+  .sd-card-browser:has(.sd-card-browser__grid:not([hidden])):not(:has(.sd-card-browser__editor:not([hidden]))) {
+    --sd-rail:calc(64px + env(safe-area-inset-top));
+    display:flex;flex-direction:row;align-items:center;gap:12px;
+    overflow-x:auto;overflow-y:hidden;touch-action:pan-x;
+    padding:0 18px 0 calc(var(--sd-rail) + 12px);
+  }
+  .sd-card-browser:has(.sd-card-browser__grid:not([hidden])):not(:has(.sd-card-browser__editor:not([hidden]))) header {
+    position:fixed;top:100dvh;left:0;width:100dvh;height:var(--sd-rail);box-sizing:border-box;
+    padding:calc(env(safe-area-inset-top) + 10px) 12px 10px;transform-origin:0 0;transform:rotate(-90deg);z-index:4;
+    flex-wrap:nowrap;gap:6px;
+  }
+  .sd-card-browser:has(.sd-card-browser__grid:not([hidden])):not(:has(.sd-card-browser__editor:not([hidden]))) header button {
+    min-height:40px;padding:6px 10px;font-size:13px;white-space:nowrap;
+  }
+  .sd-card-browser:has(.sd-card-browser__grid:not([hidden])):not(:has(.sd-card-browser__editor:not([hidden]))) p[role="status"] {
+    position:fixed;left:calc(var(--sd-rail) + 12px);right:12px;bottom:4px;margin:0;z-index:3;font-size:11px;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none;text-shadow:0 1px 3px #000;
+  }
+  .sd-card-browser__grid:not([hidden]) {
+    grid-auto-flow:column;grid-template-columns:none;grid-auto-columns:max-content;grid-template-rows:calc(100dvh - 28px);
+    gap:12px;touch-action:pan-x;flex:none;align-items:center;
+  }
+  .sd-card-browser__grid .sd-card-browser__card {height:100%;justify-content:center;}
+  .sd-card-browser__grid .sd-card-browser__card img {width:auto;height:100%;max-width:none;}
+  /* Folder entries turn 90 degrees anticlockwise (read bottom to top, like the rail) and stay narrow. */
+  .sd-card-browser__grid .sd-card-browser__card:has(span) {width:52px;border-bottom:0;border-right:1px solid var(--ui-line,rgba(242,234,219,.14));padding:12px 0;align-items:center;}
+  .sd-card-browser__grid .sd-card-browser__card span {writing-mode:vertical-rl;transform:rotate(180deg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-height:100%;}
+  html[data-gallery-display-turn="270"] .sd-card-browser__grid .sd-card-browser__card span {transform:none;}
+  .sd-card-browser:has(.sd-card-browser__grid:not([hidden])) > button:not([hidden]) {flex:none;}
+  html[data-gallery-display-turn="270"] .sd-card-browser:has(.sd-card-browser__grid:not([hidden])):not(:has(.sd-card-browser__editor:not([hidden]))) {
+    padding:0 calc(var(--sd-rail) + 12px) 0 18px;
+  }
+  html[data-gallery-display-turn="270"] .sd-card-browser:has(.sd-card-browser__grid:not([hidden])):not(:has(.sd-card-browser__editor:not([hidden]))) header {
+    top:0;left:100dvw;transform:rotate(90deg);
+  }
+  html[data-gallery-display-turn="270"] .sd-card-browser:has(.sd-card-browser__grid:not([hidden])):not(:has(.sd-card-browser__editor:not([hidden]))) p[role="status"] {
+    left:12px;right:calc(var(--sd-rail) + 12px);
+  }
+}
+/* Editor fits the screen: the photo takes only the space left after header, status and controls,
+   so the controls are always visible without scrolling. */
+.sd-card-browser:has(.sd-card-browser__editor:not([hidden])) {display:flex;flex-direction:column;overflow:hidden;}
+.sd-card-browser:has(.sd-card-browser__editor:not([hidden])) header {position:static;}
+.sd-card-browser__editor:not([hidden]) {flex:1 1 auto;min-height:0;display:flex;flex-direction:column;}
+.sd-card-browser__editor .sd-card-browser__stage {flex:1 1 auto;min-height:0;}
+.sd-card-browser__editor .sd-card-browser__controls {flex:0 0 auto;}
+/* Landscape editor: the photo takes the full height; controls sit in a narrow column beside it. */
+@media (orientation: landscape) {
+  .sd-card-browser:has(.sd-card-browser__editor:not([hidden])) header {padding:max(6px,env(safe-area-inset-top)) 0 6px;}
+  .sd-card-browser:has(.sd-card-browser__editor:not([hidden])) header button {min-height:38px;padding:6px 12px;}
+  .sd-card-browser:has(.sd-card-browser__editor:not([hidden])) p[role="status"] {margin:0 0 6px;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .sd-card-browser__editor:not([hidden]) {display:grid;grid-template-columns:minmax(0,1fr) clamp(170px,26vw,260px);gap:12px;}
+  .sd-card-browser__editor .sd-card-browser__stage {height:100%;}
+  .sd-card-browser__editor .sd-card-browser__controls {flex-direction:column;flex-wrap:nowrap;align-items:stretch;padding-top:0;overflow-y:auto;min-height:0;}
+  .sd-card-browser__editor .sd-card-browser__controls>* {flex:0 0 auto;}
+  .sd-card-browser__editor .sd-card-browser__primary {margin-top:auto;}
+}
 .gallery-hold-menu button {
   position:absolute;display:grid;place-items:center;width:48px;height:48px;min-height:48px;
   padding:0;border:0;border-radius:24px;background:#fff;color:#171717;pointer-events:auto;
@@ -2415,8 +2783,274 @@ body:not(.camera-sample-picker) .camera-sample-picker-back {display:none!importa
 .gallery-hold-menu svg {width:23px;height:23px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linejoin:round;stroke-linecap:round;}
 .gallery-hold-menu .is-active {transform:scale(1.2);}
 .gallery-hold-menu .is-favorite svg {fill:#ffdf00;}
+.gallery-hold-menu .is-delete {color:#ff5a4f;}
 .gallery-hold-menu button:focus-visible {outline:2px solid #171717;outline-offset:-5px;}
 body.gallery-hold-active #galleryGrid .mobile-gallery__item button {touch-action:none;}
 @media(prefers-reduced-motion:reduce) {
   .gallery-hold-menu button,#mobileGallery svg,.camera-browser__name,.camera-browser__stars {transition:none;}
 }
+
+/* Still of the live preview shown inside the viewfinder while the camera body is dragged or slides. */
+/* Beats the shell's hidden-artwork rule (.camera-device-frame img {opacity:0}) and image positioning. */
+body .camera-preview-slot img.camera-preview-snapshot {position:absolute!important;inset:0!important;width:100%!important;height:100%!important;
+  opacity:1!important;object-fit:cover;pointer-events:none;z-index:2;border-radius:inherit;margin:0;max-width:none;}
+body .camera-preview-slot img.camera-preview-snapshot[hidden] {display:none!important;}
+body.monochrome-viewfinder .camera-preview-snapshot {filter:grayscale(1);}
+
+/* A card waiting for its thumbnail shows its plain background, not the broken-image alt text. */
+.mobile-gallery__item img:not([src]) {
+  visibility: hidden;
+}
+
+/* Seamless camera <-> gallery (SEAMLESS_GALLERY_SLIDE in app.js). While the viewfinder moves as a
+   still, the camera screen is solid black so the parked live preview never shows through it. */
+body.seamless-gallery.camera-mode-active.camera-gallery-peek.preview-snapshot-shown .image-workspace {
+  background: #000 !important;
+}
+/* Both halves of the page on their own GPU layers, so their slides start on the same frame
+   (a main-thread camera layer started one frame late and opened a black band). */
+body.seamless-gallery.camera-mode-active.camera-gallery-peek .mobile-gallery,
+body.seamless-gallery.gallery-camera-returning .mobile-gallery,
+body.seamless-gallery.camera-mode-active.camera-gallery-deferred .image-workspace,
+body.seamless-gallery.gallery-camera-returning .image-workspace {
+  backface-visibility: hidden;
+  will-change: transform;
+}
+
+/* Gallery snap (GALLERY_SNAP in app.js). Armed: letting go now opens the gallery. */
+body.gallery-snap-armed::after {
+  content: ""; position: fixed; left: 0; right: 0; bottom: 0; height: 3px; z-index: 100;
+  background: var(--ui-accent); pointer-events: none;
+}
+body.cameras-snap-armed::after {
+  content: ""; position: fixed; left: 0; right: 0; top: 0; height: 3px; z-index: 100;
+  background: var(--ui-accent); pointer-events: none;
+}
+/* Warm return: camera screen at once, gallery gone, viewfinder black with a spinner until live. */
+body.gallery-snap-return .mobile-gallery { visibility: hidden !important; }
+body.gallery-snap-return .camera-preview-slot::after {
+  content: ""; position: absolute; inset: 0; background: #000; z-index: 3; pointer-events: none;
+}
+body.gallery-snap-return .camera-preview-slot::before {
+  content: ""; position: absolute; left: 50%; top: 50%; width: 18px; height: 18px; margin: -10px;
+  border: 2px solid #ffffff66; border-top-color: transparent; border-radius: 50%; z-index: 4;
+  pointer-events: none; animation: kono-wake-spin 700ms linear infinite;
+}
+@keyframes kono-wake-spin { to { transform: rotate(360deg); } }
+/* Keep the parked camera screen painted (it is off-screen above the gallery). Hiding it made the
+   phone drop its decoded artwork, and re-drawing it froze the return tap for ~240 ms. */
+body.gallery-snap.camera-gallery-deferred:not(.gallery-camera-returning) .image-workspace {
+  visibility: visible;
+  /* It sits above the gallery (z 20 vs 6): whatever resets its inline position (rotation, app
+     pause, camera stop), it must stay parked off-screen while the gallery is up. */
+  transform: translate3d(0, -100svh, 0) !important;
+}
+/* Waking viewfinder shows the last live frame, dimmed, under the spinner. */
+body.gallery-snap-return.wake-still .camera-preview-slot img.camera-preview-snapshot { display: block !important; }
+body.gallery-snap-return.wake-still .camera-preview-slot::after { background: rgba(0, 0, 0, .45); }
+
+/* Bird's-eye gallery: 4 square crops per row (portrait gallery only). */
+@media (orientation: portrait) {
+  body.gallery-birdseye #mobileGallery .mobile-gallery__grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+    grid-auto-rows: auto !important;
+    grid-auto-flow: row !important;
+    gap: 2px !important;
+    padding-left: 2px !important;
+    padding-right: 2px !important;
+  }
+  body.gallery-birdseye #mobileGallery .mobile-gallery__item {
+    grid-row: auto !important;
+    aspect-ratio: 1 / 1;
+    height: auto !important;
+    width: auto !important;
+    contain-intrinsic-size: 118px 118px;
+  }
+  body.gallery-birdseye #mobileGallery .mobile-gallery__item button { aspect-ratio: 1 / 1 !important; height: 100% !important; }
+  body.gallery-birdseye #mobileGallery .mobile-gallery__item img { object-fit: cover !important; }
+}
+#galleryBirdseyeButton[aria-pressed="true"] { color: var(--ui-accent); }
+/* Snap drag: gallery drawn but practically invisible under the camera until the switch. */
+body.gallery-snap-prewarm .mobile-gallery { opacity: .01; }
+
+/* Quiet (small window) viewfinder: the tap/swipe target still spans the full viewfinder area. */
+body.viewfinder-expanded.edge-viewfinder.quiet-viewfinder .camera-device-frame .camera-preview-slot {
+  overflow: visible !important;
+}
+body.viewfinder-expanded.edge-viewfinder.quiet-viewfinder .camera-device-frame .camera-preview-hit {
+  inset: auto !important;
+  left: 50% !important;
+  top: 50% !important;
+  width: var(--finder-hit-width, 100%) !important;
+  height: var(--finder-hit-height, 100%) !important;
+  transform: translate(-50%, -50%) !important;
+}
+
+/* Manual shutter readout (-4 and below) under the exposure scale; rotates with it. */
+.viewfinder-exposure-scale[data-shutter]::after {
+  content: attr(data-shutter);
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 4px 7px;
+  border-radius: 8px;
+  background: #000c;
+  color: #ffbf59;
+  font: 700 10px/1 monospace;
+  white-space: nowrap;
+}
+
+/* Saved tiny preview under a card until its real thumbnail has drawn (galleryPlaceholders.js). */
+.mobile-gallery__item button.has-placeholder {
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: contain;
+}
+.mobile-gallery__item button.has-placeholder img { background: transparent; }
+body.gallery-birdseye #mobileGallery .mobile-gallery__item button.has-placeholder { background-size: cover; }
+
+/* Paint containment made #mobileGallery the containing block for its position:fixed header, so the
+   header (camera, grid, settings buttons) scrolled away with the photos and deep in the gallery there
+   was no way back to the camera. Keep the header pinned to the screen. */
+#mobileGallery { contain: none; }
+
+/* One-button video on the left rail: red dot, red square while recording. */
+#viewfinderVideoButton { grid-column: 3; grid-row: 1; display: grid; place-items: center; }
+#viewfinderVideoButton i {
+  display: block; width: 16px; height: 16px; border-radius: 50%;
+  background: var(--video-recording-red, #ff3b30); box-shadow: 0 0 0 2px #0008;
+  transition: border-radius 120ms ease, width 120ms ease, height 120ms ease;
+}
+#viewfinderVideoButton[aria-pressed="true"] i { width: 13px; height: 13px; border-radius: 3px; }
+@media (orientation: landscape) {
+  body.edge-viewfinder #viewfinderVideoButton { grid-column: 1; grid-row: 4; }
+}
+/* While quick video records: only zoom and the stop button stay live; the timer has no exit button. */
+body.quick-video-active #viewfinderSilentButton,
+body.quick-video-active #viewfinderBurstButton { opacity: .2; pointer-events: none; }
+body.quick-video-active :is(#viewfinderAspectButton,#expandedFacingButton,#expandedFocusButton) { opacity: .3; pointer-events: none; }
+body.quick-video-active .camera-video-controls button { display: none; }
+body.quick-video-active .camera-video-controls { pointer-events: none; }
+body.edge-viewfinder #viewfinderVideoButton[aria-pressed="true"] { background: transparent; opacity: 1; }
+
+/* Double exposure on the left rail: two rings; purple when on, a dot once the first frame is waiting. */
+#viewfinderDoubleExposureButton { grid-column: 6; grid-row: 1; display: grid; place-items: center; position: relative; }
+#viewfinderDoubleExposureButton svg { transform: rotate(var(--gallery-icon-angle, 0deg)); }
+@media (orientation: landscape) {
+  body.edge-viewfinder #viewfinderDoubleExposureButton { grid-column: 1; grid-row: 6; }
+}
+body.edge-viewfinder #viewfinderDoubleExposureButton[aria-pressed="true"] { color: #c58cff; opacity: 1; }
+body.edge-viewfinder #viewfinderDoubleExposureButton:disabled { opacity: .3; }
+#viewfinderDoubleExposureButton[data-stage="second"]::after {
+  content: ''; position: absolute; right: 22%; bottom: 22%; width: 6px; height: 6px; border-radius: 50%; background: #dab0ff;
+}
+/* Mid-pair: aspect is fixed to the first frame, burst and quick video wait. */
+body.double-exposure-second #viewfinderAspectButton,
+body.double-exposure-on #viewfinderBurstButton,
+body.double-exposure-second #viewfinderVideoButton { opacity: .25; }
+body.quick-video-active #viewfinderDoubleExposureButton { opacity: .2; pointer-events: none; }
+
+/* JPG/RAW toggle on the left rail, right under the video button. */
+#viewfinderQualityButton { grid-column: 2; grid-row: 1; }
+#viewfinderQualityButton span {
+  font: 700 8px/1 sans-serif;
+  white-space: nowrap;
+  transform: rotate(var(--gallery-icon-angle, 0deg));
+}
+#viewfinderQualityButton strong { display: block; margin-top: 2px; font-size: 10px; }
+body.edge-viewfinder #viewfinderQualityButton[aria-pressed="true"] { color: #7fd6ff; opacity: 1; }
+body.edge-viewfinder #viewfinderQualityButton:disabled { opacity: .35; }
+body.quick-video-active #viewfinderQualityButton { opacity: .2; pointer-events: none; }
+@media (orientation: landscape) {
+  body.edge-viewfinder #viewfinderQualityButton { grid-column: 1; grid-row: 5; }
+}
+
+/* QR share: the code fills the short side of the screen, edge to edge; text and Done sit in the leftover strip. */
+.qr-share { position: fixed; inset: 0; z-index: 400; display: flex; flex-direction: column; align-items: center; justify-content: center; background: #fff; color: #111; }
+.qr-share[hidden] { display: none; }
+.qr-share__card { display: contents; }
+.qr-share__card img { display: block; width: min(100vw, 100dvh); height: min(100vw, 100dvh); image-rendering: pixelated; flex: none; }
+.qr-share__card img[hidden] { display: none; }
+.qr-share__card p { margin: 10px 12px 0; font: 500 15px/1.35 system-ui, sans-serif; text-align: center; }
+.qr-share__card button { margin: 10px; min-width: 110px; padding: 10px 18px; border: 0; border-radius: 999px; background: #111; color: #fff; font: 600 15px system-ui, sans-serif; }
+@media (orientation: landscape) {
+  .qr-share { display: grid; grid-template-columns: 1fr auto 1fr; grid-template-rows: 1fr auto auto 1fr; align-items: center; justify-items: center; }
+  .qr-share__card img { grid-column: 2; grid-row: 1 / -1; }
+  .qr-share__card p { grid-column: 3; grid-row: 2; max-width: 20ch; margin: 0 10px; }
+  .qr-share__card button { grid-column: 3; grid-row: 3; }
+}
+
+/* Pinch zoom on the full-screen photo (galleryZoom.js writes --zoom / --zoom-x / --zoom-y). */
+#galleryViewerImage { touch-action: none; transform: translate(var(--zoom-x, 0px), var(--zoom-y, 0px)) scale(var(--zoom, 1)); transform-origin: center; }
+#galleryViewerImage.is-processing { transform: scale(1.025); }
+@media (orientation: portrait) {
+  .gallery-viewer.is-photo-only #galleryViewerImage.is-landscape {
+    transform: translate(var(--zoom-x, 0px), var(--zoom-y, 0px)) translate(-50%, -50%) rotate(var(--photo-only-turn, 90deg)) scale(var(--zoom, 1));
+  }
+}
+
+/* Snap focus: the out-of-focus button shows an "S" badge in snap mode. */
+#expandedFocusButton { position: relative; }
+#expandedFocusButton[data-mode="snap"]::after { content: "S"; position: absolute; right: 4px; bottom: 2px; font: 700 9px/1 sans-serif; color: #7fd6ff; }
+
+/* Retired camera-body mode (VIEWFINDER_OVERLAY_MODE_HIDDEN in app.js): never show its artwork, even mid-transition. */
+body.viewfinder-overlay-hidden:not(.edge-viewfinder) .camera-device-frame { visibility: hidden; }
+
+/* Speed mode (develop later) on the left rail, next to JPG/RAW: amber when on, with the waiting-shot count. */
+#holdDevelopmentButton { grid-column: 1; grid-row: 1; position: relative; }
+#holdDevelopmentButton svg { transform: rotate(var(--gallery-icon-angle, 0deg)); }
+@media (orientation: landscape) {
+  body.edge-viewfinder #holdDevelopmentButton { grid-column: 1; grid-row: 7; }
+}
+body.edge-viewfinder #holdDevelopmentButton[aria-pressed="true"] { color: #ffbf59; opacity: 1; }
+#holdDevelopmentButton .hold-development__count {
+  position: absolute; right: 8%; top: 10%; font: 700 8px/1 sans-serif; color: #ffbf59; font-variant-numeric: tabular-nums;
+  transform: rotate(var(--gallery-icon-angle, 0deg));
+}
+#holdDevelopmentButton .hold-development__count:empty { display: none; }
+body.quick-video-active #holdDevelopmentButton { opacity: .2; pointer-events: none; }
+#holdDevelopmentButton .hold-development__engine {
+  position: absolute; left: 10%; bottom: 10%; font: 800 8px/1 sans-serif; color: #7fd6ff;
+  transform: rotate(var(--gallery-icon-angle, 0deg));
+}
+#holdDevelopmentButton .hold-development__engine:empty { display: none; }
+
+/* TTL flash badge: the flash buttons cycle Off -> On -> TTL. */
+#expandedFlashButton[data-flash-mode="ttl"] {
+  position: relative;
+}
+#cameraFlashToggleButton[data-flash-mode="ttl"]::after,
+#expandedFlashButton[data-flash-mode="ttl"]::after {
+  background: #ffd23f;
+  border-radius: 4px;
+  bottom: -2px;
+  color: #111;
+  content: "TTL";
+  font: 800 8px/1 system-ui, sans-serif;
+  left: 50%;
+  letter-spacing: 0.04em;
+  padding: 2px 3px;
+  pointer-events: none;
+  position: absolute;
+  transform: translateX(-50%);
+}
+
+/* Framed camera: "shoot with its frame?" prompt. Rotates with the camera UI. */
+.frame-choice {
+  border: 0; padding: 0; margin: auto; background: transparent; color: #f4efe6;
+  overflow: visible;
+}
+.frame-choice::backdrop { background: rgba(0, 0, 0, 0.55); }
+.frame-choice__card {
+  transform: rotate(var(--gallery-icon-angle, 0deg));
+  background: rgba(20, 20, 20, 0.94); border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 18px; padding: 18px 16px 16px; width: min(300px, 78vmin); box-sizing: border-box;
+}
+.frame-choice__title { margin: 0 0 14px; font-size: 15px; line-height: 1.3; text-align: center; letter-spacing: 0.02em; }
+.frame-choice__row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.frame-choice__button {
+  min-height: 48px; border-radius: 12px; border: 1px solid rgba(255, 255, 255, 0.22);
+  background: transparent; color: inherit; font: inherit; font-size: 14px; letter-spacing: 0.04em;
+}
+.frame-choice__button.is-current { background: #f4efe6; color: #111; border-color: #f4efe6; }

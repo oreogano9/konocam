@@ -22,7 +22,7 @@ android {
             '**/KonoImageProcessor.java', '**/KonoGpuProcessor.java', '**/KonoRawDecoder.java',
             '**/KonoImageNormalizer.java', '**/KonoFilmResponse.java', '**/KonoDarkroom.java',
             '**/KonoRainbow.java', '**/KonoFocusSoftness.java', '**/KonoDoubleExposure.java',
-            '**/KonoDarkGrain.java', '**/KonoFrameMatte.java']
+            '**/KonoDarkGrain.java', '**/KonoFrameMatte.java', '**/KonoLightroomEffects.java']
         assets.srcDirs = ['build/generated/assets']
     }
     packaging { resources.excludes += ['META-INF/DEPENDENCIES'] }

@@ -3,6 +3,7 @@ package com.konocam.app;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
+import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.RectF;
 import com.getcapacitor.JSObject;
@@ -50,40 +51,65 @@ final class KonoDoubleExposure {
     }
 
     static Bitmap blend(byte[] first, byte[] second, int rotation) throws IOException {
-        Bitmap a = BitmapFactory.decodeByteArray(first, 0, first.length);
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inMutable = true;
+        Bitmap a = BitmapFactory.decodeByteArray(first, 0, first.length, options);
         Bitmap b = BitmapFactory.decodeByteArray(second, 0, second.length);
         if (a == null || b == null) {
             if (a != null) a.recycle(); if (b != null) b.recycle();
             throw new IOException("Double exposure image cannot be decoded");
         }
-        Bitmap aligned = null;
+        return blend(a, b, rotation);
+    }
+
+    /** Screen-blends b over a. Takes ownership of both bitmaps and recycles them. */
+    static Bitmap blend(Bitmap a, Bitmap b, int rotation) {
+        Bitmap destination = null, strip = null;
         try {
-            if(rotation%360!=0){
-                android.graphics.Matrix matrix=new android.graphics.Matrix();matrix.postRotate(rotation);
-                Bitmap rotated=Bitmap.createBitmap(b,0,0,b.getWidth(),b.getHeight(),matrix,true);
-                if(rotated!=b)b.recycle();b=rotated;
-            }
             int w = a.getWidth(), h = a.getHeight();
-            aligned = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-            float scale = Math.max(w / (float)b.getWidth(), h / (float)b.getHeight());
-            float bw = b.getWidth() * scale, bh = b.getHeight() * scale;
-            new Canvas(aligned).drawBitmap(b, null, new RectF((w-bw)/2, (h-bh)/2, (w+bw)/2, (h+bh)/2), new Paint(Paint.FILTER_BITMAP_FLAG));
-            int[] rowA = new int[w], rowB = new int[w];
-            for (int y = 0; y < h; y++) {
-                a.getPixels(rowA, 0, w, 0, y, w, 1); aligned.getPixels(rowB, 0, w, 0, y, w, 1);
-                for (int x = 0; x < w; x++) {
-                    int p = rowA[x], q = rowB[x];
-                    rowA[x] = 0xff000000 | screen((p>>16)&255,(q>>16)&255)<<16 | screen((p>>8)&255,(q>>8)&255)<<8 | screen(p&255,q&255);
+            destination = a.isMutable() ? a : a.copy(Bitmap.Config.ARGB_8888,true);
+            Matrix align = new Matrix();
+            align.setRotate(rotation);
+            RectF bounds = new RectF(0,0,b.getWidth(),b.getHeight());
+            align.mapRect(bounds);
+            float scale = Math.max(w / bounds.width(), h / bounds.height());
+            align.postScale(scale,scale);
+            align.postTranslate(w/2f-bounds.centerX()*scale,h/2f-bounds.centerY()*scale);
+            int rows = Math.min(32,h);
+            strip = Bitmap.createBitmap(w,rows,Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(strip);
+            Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
+            int[] rowA = new int[w*rows], rowB = new int[w*rows];
+            for (int y = 0; y < h; y+=rows) {
+                int count = Math.min(rows,h-y);
+                strip.eraseColor(0);
+                canvas.save();canvas.translate(0,-y);canvas.drawBitmap(b,align,paint);canvas.restore();
+                a.getPixels(rowA,0,w,0,y,w,count);strip.getPixels(rowB,0,w,0,0,w,count);
+                for (int x = 0; x < w*count; x++) {
+                    int p=rowA[x], q=rowB[x];
+                    rowA[x]=0xff000000 | screen((p>>16)&255,(q>>16)&255)<<16 | screen((p>>8)&255,(q>>8)&255)<<8 | screen(p&255,q&255);
                 }
-                aligned.setPixels(rowA, 0, w, 0, y, w, 1);
+                destination.setPixels(rowA,0,w,0,y,w,count);
             }
-            Bitmap result = aligned; aligned = null; return result;
-        } finally {a.recycle(); b.recycle(); if (aligned != null) aligned.recycle();}
+            Bitmap result=destination;
+            if(result==a)a=null;
+            destination=null;
+            return result;
+        } finally {
+            if(a!=null)a.recycle();
+            b.recycle();
+            if(destination!=null && destination!=a)destination.recycle();
+            if(strip!=null)strip.recycle();
+        }
     }
 
     static byte[] encode(Bitmap image, Bitmap.CompressFormat format) throws IOException {
+        return encode(image, format, 96);
+    }
+
+    static byte[] encode(Bitmap image, Bitmap.CompressFormat format, int quality) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        if (!image.compress(format, 96, out)) throw new IOException("Unable to encode double exposure");
+        if (!image.compress(format, quality, out)) throw new IOException("Unable to encode double exposure");
         return out.toByteArray();
     }
 }

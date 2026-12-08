@@ -15,6 +15,7 @@ body.camera-mode-active:not(.viewfinder-expanded) .camera-double-exposure {
 .camera-double-exposure:disabled {opacity:.7;}
 .camera-double-exposure[data-stage="second"]::after {content:'';position:absolute;right:13%;bottom:13%;width:5px;height:5px;border-radius:50%;background:#dab0ff;}
 body.viewfinder-expanded .camera-double-exposure {display:none!important;}
+body:not(.double-exposure-available) :is(.camera-double-exposure,#viewfinderDoubleExposureButton,#doubleExposureGuide) {display:none!important;}
 #doubleExposureGuide {position:absolute;left:50%;top:50%;max-width:none!important;opacity:.38;z-index:2;pointer-events:none;}
 body.native-camera-active .camera-preview-slot #doubleExposureGuide {opacity:.38;}
 .double-exposure-guide[hidden] {display:none!important;}
@@ -64,9 +65,10 @@ body.minimal-camera-shell.camera-mode-active:not(.viewfinder-expanded) .minimal-
 }
 body.minimal-camera-shell .camera-device-frame .minimal-camera-eyepiece-art {
   display:block;position:absolute;max-width:none;opacity:1;
-  clip-path:inset(5.8% 40.8% 72.9% 36.5%);
-  transform-origin:47.697% 16.578%;
-  transform:translateY(1.275%) scale(1.3333333333);
+  /* The eyepiece's own outer ring (art 620-982 x 67-246, ends radius 91 of 1672 x 941), not a rectangle. */
+  clip-path:inset(7.01% 41.15% 73.65% 37.02% round 5.44% / 9.67%);
+  transform-origin:47.697% 16.578%; /* aperture centre (797.5, 156) */
+  transform:translate(var(--eyepiece-tx,0px),var(--eyepiece-ty,0px)) scale(var(--eyepiece-scale,2)); /* set in adaptiveShell.js */
   filter:brightness(var(--camera-case-brightness,.6));transition:filter 350ms ease;
 }
 .minimal-camera-artwork,.minimal-camera-film { display:none; }
@@ -104,7 +106,7 @@ body.minimal-camera-shell.adaptive-shell-active.camera-mode-active:not(.viewfind
 .mobile-gallery__favorite-dot { position:absolute;right:8px;top:8px;width:7px;height:7px;border-radius:50%;background:#ffdf00;pointer-events:none;z-index:3; }
 body.minimal-camera-shell.camera-mode-active:not(.viewfinder-expanded) #cameraCaptureButton { border-radius:0!important; }
 body.minimal-camera-shell.camera-mode-active:not(.viewfinder-expanded) #cameraFocalLabel { display:none!important; }
-body.viewfinder-expanded.roma-viewfinder .camera-preview-slot {
+body.viewfinder-expanded.roma-viewfinder:not(.edge-viewfinder) .camera-preview-slot {
   width:min(100vw,calc(100dvh * .42553192))!important;
   height:min(100dvh,calc(100vw / .42553192))!important;
   left:50%!important;top:50%!important;transform:translate(-50%,-50%)!important;

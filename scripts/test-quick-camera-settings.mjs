@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import {CAMERA_ZOOM_MODES,nextExposurePriority,captureQualityForZoom,createQuickCameraSettings} from '../web/quickCameraSettings.js';
+import {CAMERA_ZOOM_MODES,captureQualityForZoom,createQuickCameraSettings} from '../web/quickCameraSettings.js';
 import {cameraGesture} from '../web/cameraNavigation.js';
 import * as preferences from '../web/preferences.js';
 import {isSettingsKey} from '../web/settingsSync.js';
@@ -21,9 +21,20 @@ for(const [read,write,key] of [
   assert.equal(preferences[read](),false);preferences[write](true);assert.equal(preferences[read](),true);
   preferences[write](false);assert.equal(preferences[read](),false);assert.ok(isSettingsKey(key));
 }
-assert.equal(nextExposurePriority('shadow'),'normal');
-assert.equal(nextExposurePriority('normal'),'highlight');
-assert.equal(nextExposurePriority('highlight'),'shadow');
+for (const value of ['shadow-plus','highlight-plus','shadow-max','highlight-max']) {
+  preferences.writeStoredExposurePriority(value);
+  assert.equal(preferences.readStoredExposurePriority(), value);
+}
+assert.equal(preferences.readStoredSilent(),false);
+preferences.writeStoredSilent(true);
+assert.equal(preferences.readStoredSilent(),true);
+preferences.writeStoredSilent(false);
+assert.equal(preferences.readStoredSilent(),false);
+assert.equal(preferences.readStoredStillAspect(),0);
+preferences.writeStoredStillAspect(4);
+assert.equal(preferences.readStoredStillAspect(),4);
+preferences.writeStoredStillAspect(99);
+assert.equal(preferences.readStoredStillAspect(),0);
 assert.deepEqual(CAMERA_ZOOM_MODES.map(m=>m.label),['28','35','50','70']);
 assert.equal(CAMERA_ZOOM_MODES[3].factor,2.5);assert.equal(CAMERA_ZOOM_MODES[3].softness,.07);
 for(let index=0;index<4;index++) {
@@ -46,14 +57,13 @@ class Node {
 }
 const nodes=[];let visible=false,changes=[];
 globalThis.document={body:new Node(),hidden:false,createElement(){const node=new Node();nodes.push(node);return node;},addEventListener(){}};
-const settings={exposure:'shadow',flash:false,zoom70:false,defocus:false,grain:false};
-const panel=createQuickCameraSettings({read:()=>settings,onChange:id=>{changes.push(id);if(id==='exposure')settings.exposure=nextExposurePriority(settings.exposure);if(id==='flash')settings.flash=!settings.flash;},onVisibility:value=>visible=value});
+const settings={flash:false,zoom70:false,defocus:false,grain:false};
+const panel=createQuickCameraSettings({read:()=>settings,onChange:id=>{changes.push(id);if(id==='flash')settings.flash=!settings.flash;},onVisibility:value=>visible=value});
 panel.open();assert.equal(visible,true);assert.equal(panel.isOpen(),true);
 const tiles=nodes.filter(n=>n.dataset.setting);
-assert.equal(tiles.length,6);assert.equal(tiles.find(n=>n.dataset.setting==='video').attributes['aria-disabled'],undefined);
+assert.equal(tiles.length,5);assert.equal(tiles.find(n=>n.dataset.setting==='video').attributes['aria-disabled'],undefined);
 await tiles.find(n=>n.dataset.setting==='video').fire('click',{});assert.deepEqual(changes,['video']);
-await tiles.find(n=>n.dataset.setting==='exposure').fire('click',{});assert.deepEqual(changes,['video','exposure']);
-assert.equal(tiles.find(n=>n.dataset.setting==='exposure').span.textContent,'Normal EV');
+assert.ok(!tiles.some(n=>n.dataset.setting==='exposure'),'Exposure is slide-only');
 const layout=nodes.find(n=>n.className==='quick-camera-settings__panel');
 const grid=nodes.find(n=>n.className==='quick-camera-settings__grid');
 const initialLayout=JSON.stringify([layout.style,grid.style]);
@@ -75,7 +85,9 @@ assert.match(app,/route==='quick-settings'\)quickCameraSettings.open\(\)/);
 assert.match(app,/setViewfinderExpanded\(visible \|\| state.videoMode \|\| state.viewfinderExpandedPreferred,\{remember:false\}\)/);
 assert.match(app,/% \(state.zoom70Enabled\?4:3\)/);
 assert.match(app,/Math.min\(4, index \+ 1\)/);
-assert.match(app,/defocus:state.defocusEachShot,focusDistance:state.focusDistance/);
+// The fixed-focus selfie lens is never asked to defocus (software softness instead).
+assert.match(app,/defocus:false,focusDistance:state.focusDistance/);
+assert.match(app,/setStandingFocus\?\.\(\{mode:standingFocusMode\(\)\}\)/,"Snap and out-of-focus are standing locks (no per-shot focus delay)");
 assert.match(app,/if\(id==='flash'\)return toggleCameraFlash\(\)/,'Share the existing native flash control');
 let refreshes=0,nativeFlash=[];
 const flashState={cameraFlashEnabled:false,nativeCameraActive:true,cameraTorchSupported:true};
@@ -97,7 +109,10 @@ assert.equal((bridge.match(/call.getBoolean\("defocus",false\)/g)||[]).length,2,
 const controller=read('android/app/src/main/java/com/konocam/app/KonoCameraController.java');
 const capture=controller.slice(controller.indexOf('private void captureOnMain'));
 assert.ok(capture.indexOf('bindStillUseCases()')<capture.indexOf('setFocusLock(distance'));
-assert.match(controller,/This camera cannot deliberately defocus its lens/);
+// A fixed-focus lens no longer fails the shot: it takes the photo without defocusing.
+assert.match(controller,/Fixed-focus lens[\s\S]*?takePictureOnMain\(output,captureStartedFeedback,callback,startedAt\);/);
+assert.doesNotMatch(controller,/ImageCapture\.FLASH_MODE_(ON|AUTO)/,'No metered flash fallback');
+assert.match(capture,/enableTorch\(true\)[\s\S]*if \(!lit\.isDone\(\)\) throw[\s\S]*lit\.get\(\);\s*submitStill\(/,'Flash waits only for the lamp and never submits an unlit fallback');
 const processor=read('android/app/src/main/java/com/konocam/app/KonoImageProcessor.java');
 assert.ok(processor.indexOf('KonoDarkGrain.meanLuma(working)')<processor.indexOf('PreparedOverlays prepared = prepareOverlays(working, filter, effects, overlaySelections, rainbowColor)'));
 assert.match(processor,/KonoDarkGrain.grain\(effectValue\(renderingEffects,"nomoGrain"\),sceneMean\)/);

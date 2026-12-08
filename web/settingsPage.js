@@ -1,3 +1,5 @@
+import { DOUBLE_EXPOSURE_AVAILABLE } from './doubleExposure.js';
+
 // Reparent existing controls so their IDs, event handlers and saved values stay intact.
 export function organizeSettings({ refreshCamera, restoreCamera }) {
   const panel = document.querySelector('.mobile-camera-panel');
@@ -55,14 +57,16 @@ export function organizeSettings({ refreshCamera, restoreCamera }) {
     parent.append(row); sync();
   };
   const shooting = section('Shooting');
-  move('doubleExposureGuideToggle',shooting,'Show first exposure in viewfinder','Composition guide only. Both shots and their combined photo are saved.');
+  if (DOUBLE_EXPOSURE_AVAILABLE) {
+    move('doubleExposureGuideToggle',shooting,'Show first exposure in viewfinder','Composition guide only. Both shots and their combined photo are saved.');
+  }
   move('monochromePreviewToggle', shooting, 'Black-and-white viewfinder', 'Preview only. Saved photos use the selected camera.');
-  move('exposurePrioritySelect', shooting, 'Exposure priority', 'Shadow priority meters darker areas with +0.7 EV; Normal uses auto exposure; Highlight priority meters bright areas with -0.7 EV.');
   choice('halfSizeSaveToggle', shooting, 'Photo size', ['Full size', 'Half size'], 'Half size reduces image dimensions, not just file size.');
   move('highestQualityToggle', shooting, 'Highest capture quality', 'Maximum Android photo resolution and JPEG quality. Slower shutter; larger originals. Developed images remain within the safe processing size (up to 4032 px). Overrides half-size saves.');
   move('highQualityZoomToggle', shooting, 'Higher quality at 50/70 mm', 'Use maximum capture quality only at 50 and 70 mm. May slow capture; overrides half-size saves at these zooms. Highest capture quality still overrides this for all zooms.');
   move('focusSoftnessToggle', shooting, 'Focus softness', 'Before grain and frames: 28 mm 0.03%, 35 mm 0.05%, 50/70 mm 0.07% of the long edge. Does not change the live viewfinder.');
   move('videoGrainToggle',shooting,'Animated video grain','Off by default. Changes every video frame during development; does not change photo grain.');
+  move('videoStabilizationToggle',shooting,'Video stabilization','Strong (300%) shake smoothing plus rolling-shutter correction during development. Crops a little; does not affect recording.');
   move('shutterLongPressActionSelect', shooting, 'Long-press shutter');
   shooting.append(document.getElementById('gifLongPressSettings'));
   move('focusDistanceSelect', document.getElementById('focusLongPressSettings'), 'Focus distance');
@@ -91,7 +95,7 @@ export function organizeSettings({ refreshCamera, restoreCamera }) {
   appearance.append(document.getElementById('cameraFilmCounterControls'));
   const cloud = document.querySelector('.android-cloud-sync-settings');
   panel.insertBefore(cloud, appearance);
-  cloud.querySelector('.effects-panel__header p').textContent = 'Transfers pause when the app is backgrounded.';
+  cloud.querySelector('.effects-panel__header p').textContent = 'Only favorited photos upload for now. Transfers pause when the app is backgrounded.';
   cloud.querySelector('.cloud-sync-warning').textContent = 'These toggles save immediately. Camera sync off means transfers run in Gallery only.';
   const connection = section('Connection setup', cloud);
   for (const id of ['cloudSyncBucketInput', 'cloudSyncRegionInput', 'cloudSyncPrefixInput', 'cloudSyncAccessKeyInput', 'cloudSyncSecretKeyInput', 'cloudSyncSessionTokenInput']) move(id, connection);

@@ -29,6 +29,25 @@ import java.util.List;
 @RunWith(AndroidJUnit4.class)
 public class KonoImageProcessorInstrumentedTest {
     @Test
+    public void ins70FillsTheEntireArtworkOpeningWithoutVerticalGaps() throws Exception {
+        float[] region=KonoImageProcessor.parseFrameRegion(new JSONObject().put("region","2138|155|152|2585|163|541"));
+        for(int[] size:new int[][]{{640,640},{640,320},{320,640}}) {
+            Bitmap source=Bitmap.createBitmap(size[0],size[1],Bitmap.Config.ARGB_8888);
+            source.eraseColor(Color.BLUE);
+            Bitmap framed=KonoImageProcessor.placeIns70Photo(source,region);
+            try {
+                int left=(int)Math.ceil(region[0]*framed.getWidth())+1;
+                int right=(int)Math.floor((region[0]+region[2])*framed.getWidth())-2;
+                int top=(int)Math.ceil(region[1]*framed.getHeight())+1;
+                int bottom=(int)Math.floor((region[1]+region[3])*framed.getHeight())-2;
+                for(int x:new int[]{left,(left+right)/2,right})for(int y:new int[]{top,(top+bottom)/2,bottom})
+                    assertEquals("Photo must fill every part of the INS 70 opening",Color.BLUE,framed.getPixel(x,y));
+                assertEquals(Color.WHITE,framed.getPixel(0,0));
+                assertEquals(Math.round(size[0]*2585f/2138f),framed.getHeight());
+            } finally {framed.recycle();source.recycle();}
+        }
+    }
+    @Test
     public void universalFrameOverrideRequiresAnExplicitNonemptyChoice() throws Exception {
         assertTrue(!KonoImageProcessor.hasUniversalOverlay(null));
         assertTrue(!KonoImageProcessor.hasUniversalOverlay(new JSONObject()));
@@ -197,8 +216,9 @@ public class KonoImageProcessorInstrumentedTest {
 
     @Test
     public void memoryClassSelectsSafePhotoBudget() {
-        assertEquals(2200, KonoCameraController.photoMaxSideForMemoryClass(192));
-        assertEquals(2800, KonoCameraController.photoMaxSideForMemoryClass(256));
+        assertEquals(2200, KonoCameraController.photoMaxSideForMemoryClass(128));
+        assertEquals(2800, KonoCameraController.photoMaxSideForMemoryClass(192));
+        assertEquals(4032, KonoCameraController.photoMaxSideForMemoryClass(256));
         assertEquals(4032, KonoCameraController.photoMaxSideForMemoryClass(512));
     }
 
@@ -386,6 +406,115 @@ public class KonoImageProcessorInstrumentedTest {
             java.util.Arrays.sort(off); java.util.Arrays.sort(on);
             android.util.Log.i("KonoDarkroomBenchmark","1867x2800 GPU+readback median: grainOff="+off[1]+"ms grainOn="+on[1]+"ms; emulator timings are NOT Jelly timings");
         } finally { image.recycle(); gpu.release(); }
+    }
+
+    private static JSObject mcdonaldsFilter(int id) throws Exception {
+        JSONObject frame = new JSONObject().put("type", "Frame").put("value", 10)
+            .put("raw", "Frame:v=10,name=mcdonald-photo,region=4032|235|230|3024|175|175")
+            .put("params", new JSONObject().put("v", "10").put("name", "mcdonald-photo").put("region", "4032|235|230|3024|175|175"));
+        return new JSObject().put("id", id)
+            // Android packaging dedupes Lunar Rabbits' identical frame to the Skin49 file.
+            .put("overlayAssets", new JSObject().put("frame", new JSONArray().put("assets/49/res/Skin49/Common/mcdonald-photo.png")))
+            .put("filters", new JSONArray().put(frame));
+    }
+
+    @Test
+    public void mcdonaldsAndLunarCropToTheOpeningAfterDevelopment() throws Exception {
+        KonoImageProcessor processor = new KonoImageProcessor(InstrumentationRegistry.getInstrumentation().getTargetContext());
+        float[] region = KonoImageProcessor.parseFrameRegion(new JSONObject().put("region", "4032|235|230|3024|175|175"));
+        int green = Color.rgb(40, 210, 70);
+        for (int id : new int[] {49, 50}) {
+            for (int[] size : new int[][] {{400, 300}, {300, 400}, {320, 320}}) {
+                KonoImageProcessor.Result result = processor.process(splitJpeg(size[0], size[1], green, green), identityLut(), 1,
+                    size[0], size[1], 1, false, new JSObject(), mcdonaldsFilter(id), new JSObject());
+                // Cropped to the artwork's real window: never larger than the recipe opening, at most ~1% smaller.
+                int[] crop = KonoImageProcessor.frameOpeningCrop(size[0], size[1], region);
+                assertTrue(result.width <= crop[2] && result.width >= crop[2] * 0.98);
+                assertTrue(result.height <= crop[3] && result.height >= crop[3] * 0.98);
+                Bitmap output = BitmapFactory.decodeByteArray(result.data, 0, result.data.length);
+                try {
+                    assertEquals(result.width, output.getWidth());
+                    for (int[] p : new int[][] {{1, 1}, {output.getWidth() - 2, 1}, {1, output.getHeight() - 2},
+                            {output.getWidth() - 2, output.getHeight() - 2}, {output.getWidth() / 2, output.getHeight() / 2}}) {
+                        int c = output.getPixel(p[0], p[1]);
+                        assertTrue("Only photo remains at " + p[0] + "," + p[1], Color.green(c) > Color.red(c) + 60);
+                    }
+                } finally { output.recycle(); }
+                assertNull("Cropped results have no frame PNG companion", result.transparentData);
+            }
+        }
+        // A global frame override keeps its full canvas even on camera 49.
+        JSObject overridden = mcdonaldsFilter(49).put("universalOverlay", "camera-49:frame:mcdonald-photo");
+        KonoImageProcessor.Result full = processor.process(splitJpeg(400, 300, green, green), identityLut(), 1,
+            400, 300, 1, false, new JSObject(), overridden, new JSObject());
+        assertEquals(400, full.width);
+        assertEquals(300, full.height);
+    }
+
+    @Test
+    public void p135FollowsSourceOrientationInPreviewsAndCaptures() throws Exception {
+        KonoImageProcessor processor = new KonoImageProcessor(InstrumentationRegistry.getInstrumentation().getTargetContext());
+        JSONArray art = new JSONArray();
+        for (String n : new String[] {"010", "020", "030", "040"}) art.put("assets/48/res/Skin48/Common/frame-" + n + ".png");
+        JSONObject blend = new JSONObject().put("type", "Blend").put("value", 1)
+            .put("raw", "Blend:v=1.0,mode=normal,fillmode=fill,name=frame-010|frame-020|frame-030|frame-040,autorotate=1")
+            .put("params", new JSONObject().put("v", "1.0").put("mode", "normal").put("fillmode", "fill")
+                .put("name", "frame-010|frame-020|frame-030|frame-040").put("autorotate", "1").put("replace", "0"));
+        JSObject filter = new JSObject().put("id", 48).put("overlayAssets", new JSObject().put("blend", art)).put("filters", new JSONArray().put(blend));
+        JSObject landscape = processor.framePreviewPayload(new JSObject().put("width", 600).put("height", 400).put("filter", filter), filter, 1024);
+        assertTrue("Landscape original stays landscape", landscape.getInt("width") > landscape.getInt("height"));
+        JSObject portrait = processor.framePreviewPayload(new JSObject().put("width", 400).put("height", 600).put("filter", filter), filter, 1024);
+        assertTrue("Portrait original stays portrait", portrait.getInt("height") > portrait.getInt("width"));
+        int green = Color.rgb(40, 210, 70);
+        for (int variant = 0; variant < 4; variant++) {
+            for (int[] size : new int[][] {{300, 200}, {200, 300}}) {
+                JSObject selections = new JSObject().put("stackTransform", variant).put("dust", variant);
+                KonoImageProcessor.Result result = processor.process(splitJpeg(size[0], size[1], green, green), identityLut(), 1,
+                    size[0], size[1], 1, false, new JSObject(), filter, selections);
+                assertEquals(size[0] > size[1] ? "landscape" : "portrait", result.orientation);
+                assertEquals(size[0], result.width);
+                assertEquals(size[1], result.height);
+                Bitmap output = BitmapFactory.decodeByteArray(result.data, 0, result.data.length);
+                try {
+                    int c = output.getPixel(output.getWidth() / 2, output.getHeight() / 2);
+                    assertTrue("Photo stays visible inside the turned artwork", Color.green(c) > Color.red(c) + 40);
+                } finally { output.recycle(); }
+            }
+        }
+    }
+
+    @Test
+    public void insATurnsWithLandscapePhotosAndItsPngDropsTheWhiteBackground() throws Exception {
+        KonoImageProcessor processor = new KonoImageProcessor(InstrumentationRegistry.getInstrumentation().getTargetContext());
+        JSONObject frame = new JSONObject().put("type", "Frame").put("value", 10)
+            .put("raw", "Frame:v=10,name=blend,region=1344|139|147|2016|208|405")
+            .put("params", new JSONObject().put("v", "10").put("name", "blend").put("region", "1344|139|147|2016|208|405"));
+        JSObject filter = new JSObject().put("id", 42)
+            .put("overlayAssets", new JSObject().put("frame", new JSONArray().put("assets/42/res/Skin42/filters/blend.png")))
+            .put("filters", new JSONArray().put(frame));
+        JSObject preview = processor.framePreviewPayload(new JSObject().put("width", 600).put("height", 400).put("filter", filter), filter, 1024);
+        assertTrue("Landscape INS A preview stays landscape", preview.getInt("width") > preview.getInt("height"));
+        int green = Color.rgb(40, 210, 70);
+        for (int[] size : new int[][] {{504, 336}, {336, 504}}) {
+            KonoImageProcessor.Result result = processor.process(splitJpeg(size[0], size[1], green, green), identityLut(), 1,
+                size[0], size[1], 1, false, new JSObject(), filter, new JSObject());
+            assertEquals(size[0] > size[1] ? "landscape" : "portrait", result.orientation);
+            Bitmap output = BitmapFactory.decodeByteArray(result.data, 0, result.data.length);
+            assertNotNull("INS A keeps its transparent PNG companion", result.transparentData);
+            Bitmap png = BitmapFactory.decodeByteArray(result.transparentData, 0, result.transparentData.length);
+            try {
+                int c = output.getPixel(output.getWidth() / 2, output.getHeight() / 2);
+                assertTrue("Photo fills the opening center", Color.green(c) > Color.red(c) + 40);
+                assertEquals(output.getWidth(), png.getWidth());
+                assertEquals("White background outside the print is transparent", 0, Color.alpha(png.getPixel(1, 1)));
+                assertEquals(0, Color.alpha(png.getPixel(png.getWidth() - 2, png.getHeight() - 2)));
+                assertEquals("Photo stays opaque", 255, Color.alpha(png.getPixel(png.getWidth() / 2, png.getHeight() / 2)));
+                // The print paper (thick strip) stays opaque: left strip when landscape, bottom strip when portrait.
+                int px = size[0] > size[1] ? Math.round(png.getWidth() * 0.12f) : png.getWidth() / 2;
+                int py = size[0] > size[1] ? png.getHeight() / 2 : Math.round(png.getHeight() * 0.88f);
+                assertEquals("Print paper stays opaque", 255, Color.alpha(png.getPixel(px, py)));
+            } finally { output.recycle(); png.recycle(); }
+        }
     }
 
     private static byte[] splitJpeg(int width, int height, int leftColor, int rightColor) {

@@ -17,7 +17,7 @@ export const SETTINGS_KEYS = [
   'kono-double-exposure', 'kono-double-exposure-guide',
   'kono-highest-quality',
   'kono-focus-softness',
-  'kono-video-grain',
+  'kono-video-grain', 'kono-video-stabilization',
   'kono-exposure-priority', 'kono-zoom-70', 'kono-defocus-each-shot', 'kono-dark-grain',
   'kono-high-quality-zoom',
 ];

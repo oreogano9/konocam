@@ -104,9 +104,7 @@ final class KonoGalleryStore {
     }
 
     synchronized JSONObject favoriteSnapshot(boolean includeAll) throws Exception {
-        File journal = new File(context.getFilesDir(), "PhotoFavorites.json");
-        JSONObject entries = journal.isFile()
-            ? new JSONObject(new String(readAll(journal), StandardCharsets.UTF_8)) : new JSONObject();
+        JSONObject entries = readFavoriteJournal();
         ensureIndex();
         boolean changed = false;
         for (JSObject item : itemIndex) {
@@ -114,6 +112,11 @@ final class KonoGalleryStore {
         }
         if (changed) writeFavorites(entries);
         return entries;
+    }
+
+    private JSONObject readFavoriteJournal() throws Exception {
+        File journal = new File(context.getFilesDir(), "PhotoFavorites.json");
+        return journal.isFile() ? new JSONObject(new String(readAll(journal), StandardCharsets.UTF_8)) : new JSONObject();
     }
 
     synchronized boolean mergeFavorites(JSONObject incoming) throws Exception {
@@ -509,11 +512,41 @@ final class KonoGalleryStore {
         }
     }
 
+    /** First gallery item whose metadata field equals the value (e.g. an SD draft id), or null. */
+    synchronized JSObject findByField(String field, String value) {
+        if (value == null || value.isBlank()) return null;
+        ensureIndex();
+        for (JSObject item : itemIndex) if (value.equals(item.optString(field, ""))) return item;
+        return null;
+    }
+
+    /** Saved versions of one SD card source: "sd-<hash>" and "sd-<hash>-v<N>". Newest revision first. */
+    synchronized List<JSObject> sdVersions(String hash) {
+        ensureIndex();
+        List<JSObject> versions = new ArrayList<>();
+        String base = "sd-" + hash;
+        for (JSObject item : itemIndex) {
+            String id = item.optString("captureId", "");
+            if (id.equals(base) || id.startsWith(base + "-v")) versions.add(item);
+        }
+        versions.sort((a, b) -> Integer.compare(b.optInt("sdRevision", 0), a.optInt("sdRevision", 0)));
+        return versions;
+    }
+
     synchronized JSObject findByCaptureId(String captureId) {
         if (captureId == null || captureId.isBlank()) return null;
         ensureIndex();
         for (JSObject item : itemIndex) if (captureId.equals(item.optString("captureId", ""))) return item;
         return null;
+    }
+
+    synchronized JSObject metadataFor(String fileUrl) throws Exception {
+        return readMetadata(new File(directory, findId(requireGalleryFile(fileUrl)) + ".json"));
+    }
+
+    synchronized java.util.List<JSObject> allItems() {
+        ensureIndex();
+        return new java.util.ArrayList<>(itemIndex);
     }
 
     synchronized boolean delete(String fileUrl) throws Exception {
@@ -592,6 +625,30 @@ final class KonoGalleryStore {
         return true;
     }
 
+    /** Replaces the bytes of this photo's existing KONO CAM album copy in Photos (adds one if it is missing). */
+    boolean overwriteInPhotos(String fileUrl) throws Exception {
+        File source = requireGalleryFile(fileUrl);
+        String filename = sanitizeFilename(source.getName().replaceFirst("^[A-Fa-f0-9-]{36}-", ""), "kono-cam.jpg");
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return exportFileToPhotos(fileUrl);
+        String relativePath = Environment.DIRECTORY_PICTURES + File.separator + ALBUM_NAME + File.separator;
+        ContentResolver resolver = context.getContentResolver();
+        try (android.database.Cursor cursor = resolver.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                new String[] { MediaStore.Images.Media._ID },
+                MediaStore.MediaColumns.DISPLAY_NAME + "=? AND " + MediaStore.MediaColumns.RELATIVE_PATH + "=? AND " + MediaStore.MediaColumns.IS_PENDING + "=0",
+                new String[] { filename, relativePath }, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                Uri uri = android.content.ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cursor.getLong(0));
+                try (java.io.OutputStream out = resolver.openOutputStream(uri, "wt"); FileInputStream in = new FileInputStream(source)) {
+                    if (out == null) throw new IOException("Photos copy is not writable");
+                    byte[] buffer = new byte[1 << 16];
+                    for (int n; (n = in.read(buffer)) > 0; ) out.write(buffer, 0, n);
+                }
+                return true;
+            }
+        }
+        return exportFileToPhotos(fileUrl);
+    }
+
     byte[] readGalleryFile(String fileUrl) throws Exception {
         return readAll(requireGalleryFile(fileUrl));
     }
@@ -638,6 +695,7 @@ final class KonoGalleryStore {
 
     synchronized void exportSyncedFileToPhotos(File source, String filename, long createdAt, boolean createIfMissing) throws Exception {
         if (createdAt <= 0) throw new IOException("Missing synced photo date");
+        String mime=mimeFor(filename,null);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             String relativePath = Environment.DIRECTORY_PICTURES + File.separator + ALBUM_NAME + File.separator;
             try (android.database.Cursor cursor = context.getContentResolver().query(
@@ -654,7 +712,7 @@ final class KonoGalleryStore {
                     return;
                 }
             }
-            if (createIfMissing) exportModern(source, filename, "image/jpeg", createdAt);
+            if (createIfMissing) exportModern(source, filename, mime, createdAt);
             return;
         }
         File album = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), ALBUM_NAME);
@@ -668,7 +726,7 @@ final class KonoGalleryStore {
         ExifInterface exif = new ExifInterface(output);
         writePhotoDate(exif, createdAt);
         output.setLastModified(createdAt);
-        MediaScannerConnection.scanFile(context, new String[] {output.getAbsolutePath()}, new String[] {"image/jpeg"}, null);
+        MediaScannerConnection.scanFile(context, new String[] {output.getAbsolutePath()}, new String[] {mime}, null);
     }
 
     private boolean exportModern(File source, String filename, String mime) throws Exception {
@@ -837,29 +895,181 @@ final class KonoGalleryStore {
         });
     }
 
+    private static String fileUrl(String url) {
+        if (url == null || !url.startsWith("file:")) return null;
+        String path = Uri.parse(url).getPath();
+        return path == null || path.isBlank() ? null : path;
+    }
+
+    /** Builds the index ahead of the first gallery open (app start), so that open does not wait for it. */
+    synchronized void warmIndex() { ensureIndex(); }
+
+    JSArray favoriteCameraSampleSources(JSArray visibleFavoriteIds) {
+        java.util.Set<String> visible = new java.util.HashSet<>();
+        if (visibleFavoriteIds != null) {
+            for (int i = 0; i < visibleFavoriteIds.length(); i++) {
+                String id = visibleFavoriteIds.optString(i);
+                if (KonoPhotoFavoritePolicy.validId(id)) visible.add(id);
+            }
+        }
+        List<JSObject> favorites = new ArrayList<>();
+        synchronized (this) {
+            ensureIndex();
+            JSONObject journal;
+            try { journal = readFavoriteJournal(); }
+            catch (Exception unreadable) { journal = new JSONObject(); }
+            for (JSObject item : itemIndex) {
+                if (item.optBoolean("processing") || !"photo".equals(item.optString("mediaType", "photo"))) continue;
+                String id = item.optString("id");
+                JSONObject entry = journal.optJSONObject(id);
+                boolean favorite = validFavorite(entry) && favoriteNewer(entry, item)
+                    ? entry.optBoolean("favorite") : item.optBoolean("favorite");
+                if (favorite || visible.contains(id)) favorites.add(item);
+            }
+        }
+        JSArray sources = new JSArray();
+        for (JSObject item : favorites) {
+            try {
+                String originalUrl = item.optString("originalFileUrl");
+                File original = originalUrl.isBlank() ? null : requireGalleryFile(originalUrl);
+                File source = original != null && original.isFile() ? original : requireGalleryFile(item.optString("fileUrl"));
+                long length = source.length();
+                if (length <= 0 || length > KonoCameraSamples.SOURCE_LIMIT) continue;
+                BitmapFactory.Options bounds = new BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                BitmapFactory.decodeFile(source.getPath(), bounds);
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) continue;
+                int width = bounds.outWidth, height = bounds.outHeight;
+                boolean raw = false;
+                try {
+                    ExifInterface exif = new ExifInterface(source);
+                    raw = "KONO CAM RAW".equals(exif.getAttribute(ExifInterface.TAG_SOFTWARE));
+                    int orientation = exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, 1);
+                    if (orientation >= 5 && orientation <= 8) { int swap = width; width = height; height = swap; }
+                } catch (IOException ignored) { /* Valid image without readable EXIF. */ }
+                sources.put(new JSObject().put("id", item.getString("id"))
+                    .put("fileUrl", Uri.fromFile(source).toString())
+                    .put("stamp", source.lastModified() + ":" + length).put("raw", raw)
+                    .put("capturedAt", item.optLong("capturedAt", item.optLong("createdAt")))
+                    .put("width", width).put("height", height));
+            } catch (Exception ignored) { /* A missing or unreadable image is not a sample candidate. */ }
+        }
+        android.util.Log.i("KonoSamples", "Gallery favorites visible=" + visible.size()
+            + " eligible=" + favorites.size() + " usable=" + sources.length());
+        return sources;
+    }
+
+    /** Parsed metadata per file name, with the file's timestamp when it was read (null item = not listable). */
+    private static final class CachedMetadata {
+        final long modified; final long length; final JSObject item;
+        CachedMetadata(long modified, long length, JSObject item) { this.modified = modified; this.length = length; this.item = item; }
+    }
+    private java.util.HashMap<String, CachedMetadata> metadataCache = new java.util.HashMap<>();
+    private long metadataCacheTakenAt;
+
+    private JSObject readListableMetadata(File metadataFile) {
+        JSObject item = readMetadata(metadataFile);
+        if (item == null) return null;
+        String mediaType = item.optString("mediaType", "photo");
+        if (!"photo".equals(mediaType) && !"gif".equals(mediaType) && !"video".equals(mediaType)) return null;
+        // Cheap existence check: canonicalising every path (requireGalleryFile) for 5k+ photos made the
+        // first gallery open wait. Listing only needs "is it there"; anything that opens a file still goes
+        // through requireGalleryFile's full containment check.
+        String path = fileUrl(item.optString("fileUrl", ""));
+        if (path == null || path.contains("/../") || !new File(path).isFile()) return null;
+        return item;
+    }
+
     private void ensureIndex() {
         long directoryModified = directory.lastModified();
         if (itemIndex != null && indexedDirectoryModified == directoryModified) return;
         indexRebuildCount += 1;
+        long indexStartedAt = android.os.SystemClock.elapsedRealtime();
         File[] files = directory.listFiles((dir, name) -> name.toLowerCase(Locale.ROOT).endsWith(".json"));
         List<JSObject> nextIndex = new ArrayList<>();
+        // Cloud sync touches a few metadata files every second or two, and each touch used to re-read all
+        // of them (~1 s at 5.6k photos) before the gallery could answer. Re-read only files whose timestamp
+        // changed; reuse the parsed rest.
+        java.util.HashMap<String, CachedMetadata> nextCache = new java.util.HashMap<>(files == null ? 16 : files.length * 2);
+        int reread = 0;
+        // Timestamps can be coarse: a file rewritten within ~2 s of the last pass may keep its old stamp.
+        long uncertainSince = metadataCacheTakenAt - 2000;
+        metadataCacheTakenAt = System.currentTimeMillis();
         if (files != null) {
             for (File metadataFile : files) {
-                JSObject item = readMetadata(metadataFile);
-                if (item == null) continue;
-                String mediaType = item.optString("mediaType", "photo");
-                if (!"photo".equals(mediaType) && !"gif".equals(mediaType) && !"video".equals(mediaType)) continue;
-                try {
-                    if (!requireGalleryFile(item.optString("fileUrl", "")).isFile()) continue;
-                } catch (Exception ignored) {
-                    continue;
+                String name = metadataFile.getName();
+                long modified = metadataFile.lastModified();
+                long length = metadataFile.length();
+                CachedMetadata cached = metadataCache.get(name);
+                if (cached == null || cached.modified != modified || cached.length != length
+                        || modified == 0 || modified >= uncertainSince) {
+                    cached = new CachedMetadata(modified, length, readListableMetadata(metadataFile));
+                    reread += 1;
                 }
-                nextIndex.add(item);
+                nextCache.put(name, cached);
+                if (cached.item != null) nextIndex.add(cached.item);
             }
         }
+        metadataCache = nextCache;
         nextIndex.sort(galleryOrder());
         itemIndex = nextIndex;
         indexedDirectoryModified = directoryModified;
+        android.util.Log.i("KonoGalleryIndex", "rebuilt items=" + nextIndex.size() + " reread=" + reread + " ms=" + (android.os.SystemClock.elapsedRealtime() - indexStartedAt));
+    }
+
+    private boolean hasOwnThumbnail(JSObject item) {
+        String thumbnail = item.optString("thumbnailFileUrl", "");
+        if (thumbnail.isBlank() || thumbnail.equals(item.optString("fileUrl", ""))) return false;
+        try { return requireGalleryFile(thumbnail).isFile(); } catch (Exception ignored) { return false; }
+    }
+
+    /** Photos whose grid tile is the full-size file (saved before thumbnails existed, or a failed one). Newest first. */
+    synchronized List<String> idsMissingThumbnails() {
+        ensureIndex();
+        List<String> ids = new ArrayList<>();
+        for (JSObject item : itemIndex) {
+            if (!"photo".equals(item.optString("mediaType", "photo")) || hasOwnThumbnail(item)) continue;
+            String id = item.optString("id", "");
+            if (!id.isBlank()) ids.add(id);
+        }
+        return ids;
+    }
+
+    /**
+     * Makes the missing 640 px grid thumbnail for one photo and points its metadata at it, so the grid
+     * stops decoding the full-size file. The decode runs outside the store lock. Returns the updated item, or null.
+     */
+    JSObject backfillThumbnail(String id) {
+        File source;
+        synchronized (this) {
+            JSObject item = readMetadata(new File(directory, id + ".json"));
+            if (item == null || hasOwnThumbnail(item)) return null;
+            try { source = requireGalleryFile(item.optString("fileUrl", "")); } catch (Exception ignored) { return null; }
+        }
+        if (!source.isFile()) return null;
+        byte[] thumbnail = makeThumbnail(source, null, "photo");
+        if (thumbnail == null) return null;
+        synchronized (this) {
+            File metadataFile = new File(directory, id + ".json");
+            JSObject latest = readMetadata(metadataFile);
+            if (latest == null || hasOwnThumbnail(latest)) return null;
+            try {
+                File thumbnailFile = new File(directory, id + "-thumb.jpg");
+                writeAtomic(thumbnailFile, thumbnail);
+                latest.put("thumbnailFileUrl", Uri.fromFile(thumbnailFile).toString()).put("thumbnailBacked", true);
+                writeAtomic(metadataFile, latest.toString(2).getBytes(StandardCharsets.UTF_8));
+            } catch (Exception ignored) {
+                return null;
+            }
+            if (itemIndex != null) {
+                for (int index = 0; index < itemIndex.size(); index++) {
+                    if (id.equals(itemIndex.get(index).optString("id", ""))) { itemIndex.set(index, latest); break; }
+                }
+                // Our own write: keep the index instead of re-reading every metadata file.
+                indexedDirectoryModified = directory.lastModified();
+            }
+            return latest;
+        }
     }
 
     synchronized int indexRebuildCountForTests() {

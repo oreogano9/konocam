@@ -3,7 +3,7 @@ import {readFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {clampCameraRating, sortCameraBrowserCameras, cameraRatingFromDrag,
   cameraRatingPopupPosition, cameraBrowserOrientation, cameraBrowserKey, cameraBrowserPointerDelta,
-  cameraBrowserTrack, cameraBrowserCell} from '../web/cameraBrowser.js';
+  cameraBrowserTrack, cameraBrowserCell, cameraBrowserGeometry} from '../web/cameraBrowser.js';
 
 assert.equal(clampCameraRating(-4), 0);
 assert.equal(clampCameraRating(8), 3);
@@ -84,12 +84,23 @@ assert.ok(!/camera-browser__(header|heading|close)\b/.test(source + css), 'Remov
 assert.ok(source.includes("dialog.addEventListener('cancel'"), 'Native dialog dismissal remains available');
 assert.ok(source.includes("if (event.key === 'Escape')"), 'Keyboard dismissal remains available');
 const temporaryBrowser = await readFile(new URL('../web/stylePreviewBrowser.js', import.meta.url), 'utf8');
-assert.match(temporaryBrowser, /import \{createCameraBrowser\} from '\.\/cameraBrowser.js'/, 'Photo previews share the exact Cameras scaffold');
+assert.match(temporaryBrowser, /import \{createCameraBrowser,cameraRenderOrder\} from '\.\/cameraBrowser.js'/, 'Photo previews share the exact Cameras scaffold and render order');
+assert.match(temporaryBrowser, /createCameraBrowser\(\{\s*previewOnly:true/, 'Photo previews reuse the shared browser instead of a copy');
 const nativeBridge = await readFile(new URL('../android/app/src/main/java/com/konocam/app/KonoNativeBridgePlugin.java', import.meta.url), 'utf8');
 assert.match(nativeBridge, /createOneShot\(65, 255\)/, 'Strong zoom/wake feedback');
 assert.match(nativeBridge, /put\("announce", true\)/, 'Wake announces the current zoom rather than changing it');
 assert.ok(!nativeBridge.includes('screenSleepFeedback'), 'Sleep vibration is removed');
-assert.ok(css.includes('grid-template-columns: repeat(2, minmax(0, 1fr))'));
+assert.ok(css.includes('grid-template-columns: repeat(var(--camera-columns, 2)'));
+for (const turn of [1,3]) {
+  const g = cameraBrowserGeometry(460,834,10,turn);
+  assert.equal(g.height / g.width, 4 / 3);
+  assert.ok(3 * g.height + 20 <= 834.01 && 2 * g.width + 10 <= 460.01);
+  assert.equal(g.photoAngle, turn === 1 ? 90 : -90);
+}
+const wide = cameraBrowserGeometry(834,460,10,0);
+assert.equal(wide.columns,3);
+assert.equal(wide.width / wide.height,4/3);
+assert.ok(2 * wide.height + 10 <= 460);
 assert.ok(source.includes('previewOnly = false'));
 assert.ok(source.includes("'Select to preview.'"));
 assert.ok(source.includes('if (edge || previewOnly) return;'));

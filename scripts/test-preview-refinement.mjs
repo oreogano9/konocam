@@ -17,7 +17,7 @@ assert.doesNotMatch(app,/button.style.touchAction = isGalleryLandscapeLayout/);
 assert.match(bridge,/BATTERY_STATUS_CHARGING/);
 assert.match(bridge,/previewFrameGeometry/);
 assert.match(app,/if\(event\?\.fromBackground===false\)return/);
-assert.match(app,/entryAngle:state.galleryEntryCameraAngle/);
+assert.match(app,/const entryAngle = state.galleryEntryCameraAngle \?\? cameraPageAngle;/);
 assert.match(sessions,/30L \* 60 \* 1000/);
 assert.doesNotMatch(sessions,/KonoCloudSyncManager|MediaStore|WorkManager/);
 const source=fs.readFileSync(new URL('../web/stylePreviewBrowser.js',import.meta.url),'utf8');
@@ -27,7 +27,8 @@ assert.match(app,/else \{restoreStyleBrowserOrientation\(\);sdCardBrowser\?\.res
 const timers=[];let handlers={},callbacks,opened=false,cleanups=0,picks=0;
 let now=1000;
 const context={
-  createCameraBrowser:options=>{callbacks=options;return {open(){opened=true;options.onVisibility(true);},close(){opened=false;options.onVisibility(false);options.onClose();},isOpen:()=>opened,setOrientation(){},refresh(){},setNotice(){},getVisibleCameraIds:()=>[],updateSample(){}};},
+  createCameraBrowser:options=>{callbacks=options;return {open(){opened=true;options.onVisibility(true);},close(){opened=false;options.onVisibility(false);options.onClose();},isOpen:()=>opened,setOrientation(){},refresh(){},setNotice(){},getOrderedCameraIds:()=>[],getVisibleCameraIds:()=>[],updateSample(){}};},
+  cameraRenderOrder:(cameras)=>[...cameras],
   hashSample:async()=> 'a'.repeat(64),
   document:{hidden:false,addEventListener:(key,fn)=>handlers[key]=fn},
   Date:{now:()=>now},setTimeout:(fn,delay)=>(timers.push({fn,delay}),timers.length),clearTimeout(){},console,

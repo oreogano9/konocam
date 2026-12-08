@@ -20,6 +20,11 @@ export function sortCameraBrowserCameras(cameras, getRating = () => 0) {
     || collator.compare(cameraBrowserKey(a), cameraBrowserKey(b)));
 }
 
+export function cameraRenderOrder(cameras, orderedIds = [], visibleIds = []) {
+  const byId = new Map(cameras.map(camera => [cameraBrowserKey(camera), camera]));
+  return [...new Set([...visibleIds, ...orderedIds, ...byId.keys()])].map(id => byId.get(id)).filter(Boolean);
+}
+
 // Relative steps retain the existing rating until the finger moves deliberately.
 export function cameraRatingFromDrag(startY, currentY, initialRating, step = 40) {
   if (!Number.isFinite(startY) || !Number.isFinite(currentY) || !Number.isFinite(step) || step <= 0) {
@@ -58,8 +63,18 @@ export function cameraBrowserTrack(angle) {
   return {turn, vertical: true, sign: -1, direction: 'column-reverse'};
 }
 
-export function cameraBrowserCell(index, angle) {
-  return [1 - index % 2, Math.floor(index / 2)];
+export function cameraBrowserCell(index, angle, columns = 2) {
+  return [columns - 1 - index % columns, Math.floor(index / columns)];
+}
+
+export function cameraBrowserGeometry(width, height, gap, turn) {
+  const sideways = width < height && turn % 2 === 1;
+  const columns = width > height ? 3 : 2;
+  const rows = sideways ? 3 : 2;
+  const aspect = sideways ? .75 : 4/3;
+  const w = Math.max(1, Math.min((width - gap * (columns - 1)) / columns,
+    (height - gap * (rows - 1)) * aspect / rows));
+  return {columns, width:w, height:w/aspect, photoAngle:sideways ? turn === 1 ? 90 : -90 : 0};
 }
 
 function icon(path, className = '') {
@@ -95,7 +110,7 @@ function element(tag, className) {
  */
 export function createCameraBrowser({
   getCameras, getRating = () => 0, getSelected = () => '', onSelect = () => false,
-  onRate = () => {}, onPickSample = () => {}, getSample = () => null,
+  onRate = () => {}, onPickSample = () => {}, canPickSample = () => true, getSample = () => null,
   onVisibility = () => {}, onClose = () => {}, onHaptic = () => {},
   previewOnly = false,
 }) {
@@ -124,6 +139,7 @@ export function createCameraBrowser({
   let angle = 0;
   let anchorPage = 0;
   let pageExtent = 0;
+  let columns = 2;
   let track = cameraBrowserTrack(0);
   let notice = '';
   let busy = false;
@@ -162,6 +178,16 @@ export function createCameraBrowser({
     card.button.setAttribute('aria-busy', String(Boolean(sample?.pending)));
     card.placeholder.hidden = Boolean(sample?.url);
     card.placeholder.textContent = sample?.error ? 'Sample unavailable' : sample?.pending ? 'Developing sample' : 'Sample pending';
+    if(sample?.fade && sample.url && !card.photo.hidden && card.photo.getAttribute('src') &&
+        card.photo.getAttribute('src')!==sample.url && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      card.outgoing?.remove();
+      const outgoing=card.art.cloneNode(true);
+      card.outgoing=outgoing;
+      outgoing.setAttribute('aria-hidden','true');
+      outgoing.classList.add('camera-browser__art--outgoing');
+      outgoing.addEventListener('animationend',()=>outgoing.remove(),{once:true});
+      card.art.after(outgoing);
+    }
     setImage(card.photo, sample?.url);
     setImage(card.frame, sample?.frameUrl);
   }
@@ -181,21 +207,26 @@ export function createCameraBrowser({
     const width = grid.clientWidth;
     const height = grid.clientHeight;
     const gap = parseFloat(getComputedStyle(grid).gap) || 10;
-    const cw = Math.max(1, (width - gap) / 2);
-    const ch = Math.max(1, (height - gap) / 2);
     track = cameraBrowserTrack(angle);
-    grid.style.setProperty('--camera-content-width', `${cw}px`);
-    grid.style.setProperty('--camera-content-height', `${ch}px`);
+    const geometry = cameraBrowserGeometry(width, height, gap, track.turn);
+    anchorPage *= columns / geometry.columns;
+    columns = geometry.columns;
+    grid.style.setProperty('--camera-columns', String(columns));
+    grid.style.setProperty('--camera-content-width', `${geometry.width}px`);
+    grid.style.setProperty('--camera-content-height', `${geometry.height}px`);
+    grid.style.setProperty('--camera-photo-width', `${geometry.photoAngle ? geometry.height : geometry.width}px`);
+    grid.style.setProperty('--camera-photo-height', `${geometry.photoAngle ? geometry.width : geometry.height}px`);
+    grid.style.setProperty('--camera-photo-angle', `${geometry.photoAngle}deg`);
     grid.style.setProperty('--camera-content-angle', `${angle}deg`);
     grid.dataset.turn = String(track.turn);
     grid.style.setProperty('--camera-browser-pan', 'pan-y');
     // Keep sample images and card slots fixed through rotation.
     for (const card of cards.values()) {
-      const [column, row] = cameraBrowserCell(card.index, angle);
+      const [column, row] = cameraBrowserCell(card.index, angle, columns);
       card.button.style.gridColumn = String(column + 1);
-      card.button.style.gridRow = String(Math.ceil(ordered.length / 2) - row);
+      card.button.style.gridRow = String(Math.ceil(ordered.length / columns) - row);
     }
-    pageExtent = ch + gap;
+    pageExtent = geometry.height + gap;
     grid.scrollLeft = 0;
     grid.scrollTop = Math.max(0, grid.scrollHeight - height - anchorPage * pageExtent);
     returnEdge.dataset.active = String(scrollPosition() <= 1);
@@ -244,7 +275,7 @@ export function createCameraBrowser({
   }
 
   async function pick(camera) {
-    if (previewOnly) return;
+    if (previewOnly || !canPickSample()) return;
     const token = session;
     try { await onPickSample(camera); }
     catch { if (token === session && dialog.open) sayError('Could not open the photo picker. Try again.'); }
@@ -267,9 +298,10 @@ export function createCameraBrowser({
   function showPopup(camera, x, y, keyboard = false) {
     if (previewOnly) return;
     popup?.root.remove();
+    const allowSample=canPickSample();
     const root = element('div', 'camera-browser__rating-popup');
     root.setAttribute('role', 'group');
-    root.setAttribute('aria-label', `Rate ${camera.name} or choose its sample`);
+    root.setAttribute('aria-label', allowSample ? `Rate ${camera.name} or choose its sample` : `Rate ${camera.name}`);
     const pill = element('div', 'camera-browser__rating-pill');
     const options = [];
     for (const value of [3, 2, 1, 0]) {
@@ -285,6 +317,7 @@ export function createCameraBrowser({
     }
     const image = element('button', 'camera-browser__pick-sample');
     image.type = 'button';
+    image.hidden = !allowSample;
     image.setAttribute('aria-label', `Choose sample photo for ${camera.name}`);
     image.append(icon(PICTURE_PATH));
     image.addEventListener('click', () => { cancelGesture(true); void pick(camera); });
@@ -322,7 +355,9 @@ export function createCameraBrowser({
     frame.alt = 'Sample with camera frame'; frame.loading = photo.loading; frame.decoding = 'async';
     photo.addEventListener('error', () => { photo.hidden = true; placeholder.hidden = false; placeholder.textContent = 'Sample unavailable'; });
     frame.addEventListener('error', () => { frame.hidden = true; });
-    content.append(photo, placeholder, name, rating, frame); button.append(content);
+    const art = element('span', 'camera-browser__art');
+    art.append(photo,frame);
+    content.append(art, placeholder, name, rating); button.append(content);
     button.addEventListener('click', event => {
       if (Date.now() < suppressClickUntil || popup) { event.preventDefault(); return; }
       void select(cameraFor(key));
@@ -356,7 +391,7 @@ export function createCameraBrowser({
         }
       }
     });
-    cards.set(key, {button, content, photo, placeholder, name, rating, frame, index});
+    cards.set(key, {button, content, art, photo, placeholder, name, rating, frame, index});
     grid.append(button); refreshCard(key);
   }
 
@@ -389,7 +424,7 @@ export function createCameraBrowser({
     if (current.active && popup) {
       event.preventDefault();
       const imageBounds = popup.image.getBoundingClientRect();
-      const imageActive = event.clientX >= imageBounds.left - 12 && event.clientX <= imageBounds.right + 12
+      const imageActive = !popup.image.hidden && event.clientX >= imageBounds.left - 12 && event.clientX <= imageBounds.right + 12
         && event.clientY >= imageBounds.top - 18 && event.clientY <= imageBounds.bottom + 18;
       updatePopup(cameraRatingFromDrag(0, local.y, current.initialRating), imageActive);
     } else if (current.reverse && (current.reverseDistance || dy < -10 && Math.abs(dy) > Math.abs(dx))) {
@@ -489,6 +524,7 @@ export function createCameraBrowser({
   }
   return {
     open, close, isOpen: () => dialog.open, refresh, resume,
+    getOrderedCameraIds: () => ordered.map(cameraBrowserKey),
     setNotice(text) { notice = String(text ?? ''); status.textContent = notice; },
     getVisibleCameraIds() {
       if (!dialog.open) return [];

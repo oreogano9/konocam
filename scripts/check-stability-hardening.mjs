@@ -174,7 +174,7 @@ const checks = [
       && /function preloadGalleryThumbnailImages[\s\S]*shouldDeferHiddenGalleryVisualWork\(\)/.test(appSource)
       && /function scheduleGalleryHiddenRender[\s\S]*getNativePlatform\(\) === "android"[\s\S]*gallery:hidden-render-deferred[\s\S]*window\.setTimeout\(run, 180\)/.test(appSource)
       && /GALLERY_ANDROID_BACKGROUND_PRELOAD_MAX = 12/.test(appSource)
-      && /GALLERY_ANDROID_THUMBNAIL_LOADS = 2/.test(appSource)
+      && /GALLERY_ANDROID_THUMBNAIL_LOADS = 4/.test(appSource)
       && /const concurrency = android \? 1 : 3/.test(appSource)
       && /new IntersectionObserver[\s\S]*rootMargin: "320px"/.test(appSource)
       && /function pumpGalleryThumbnailLoads[\s\S]*GALLERY_ANDROID_THUMBNAIL_LOADS/.test(appSource),
@@ -432,7 +432,7 @@ const checks = [
     pass: /LENS_INFO_MINIMUM_FOCUS_DISTANCE/.test(androidCameraSource)
       && /CONTROL_AF_MODE_OFF/.test(androidCameraSource)
       && /LENS_FOCUS_DISTANCE/.test(androidCameraSource)
-      && /void resetFocus\(\)[\s\S]*clearCaptureRequestOptions\(\)[\s\S]*cancelFocusAndMetering/.test(androidCameraSource)
+      && /void resetFocus\(\)[\s\S]*focusLockDiopters = -1f;[\s\S]*applyCamera2Options\(\)[\s\S]*cancelFocusAndMetering/.test(androidCameraSource)
       && /cameraController\.resetFocus\(\)/.test(androidNativeSource),
   },
   {

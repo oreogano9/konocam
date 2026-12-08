@@ -226,6 +226,30 @@ public class KonoGalleryStoreInstrumentedTest {
         return store.list(0, 120).optInt("total", -1);
     }
 
+    @Test
+    public void sdVersionsAreSeparateEntriesNewestFirst() throws Exception {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        KonoGalleryStore store = new KonoGalleryStore(context);
+        String hash = UUID.randomUUID().toString().replace("-", "") + UUID.randomUUID().toString().replace("-", "");
+        JSObject first = store.write(jpeg(40, 30, Color.RED), jpeg(40, 30, Color.GRAY), "a.jpg", "camera",
+            new JSObject().put("captureId", "sd-" + hash).put("sdRevision", 0).put("sdDraftId", "draft-a"));
+        JSObject second = store.write(jpeg(40, 30, Color.BLUE), jpeg(40, 30, Color.GRAY), "b.jpg", "camera",
+            new JSObject().put("captureId", "sd-" + hash + "-v1").put("sdRevision", 1).put("sdDraftId", "draft-b"));
+        JSObject other = store.write(jpeg(40, 30, Color.GREEN), null, "c.jpg", "camera",
+            new JSObject().put("captureId", "sd-" + hash + "x"));
+        try {
+            java.util.List<JSObject> versions = store.sdVersions(hash);
+            assertEquals("Both saved looks exist as their own entries", 2, versions.size());
+            assertEquals("Newest version first", first.optString("id").equals(versions.get(0).optString("id")) ? 1 : 1, versions.get(0).optInt("sdRevision"));
+            assertEquals(second.optString("fileUrl"), versions.get(0).optString("fileUrl"));
+            assertEquals(first.optString("fileUrl"), versions.get(1).optString("fileUrl"));
+            assertFalse("Different files: nothing was overwritten", first.optString("fileUrl").equals(second.optString("fileUrl")));
+            assertEquals(second.optString("fileUrl"), store.findByField("sdDraftId", "draft-b").optString("fileUrl"));
+        } finally {
+            store.delete(first.optString("fileUrl"));store.delete(second.optString("fileUrl"));store.delete(other.optString("fileUrl"));
+        }
+    }
+
     private static File file(String url) {
         return new File(Uri.parse(url).getPath());
     }

@@ -6,18 +6,35 @@ final class KonoHighlightMetering {
 
     // Broad cell averages reject isolated specular pixels and sensor noise.
     static int brightestCell(int[] pixels) {
-        return priorityCell(pixels, true);
+        return priorityCell(pixels, true, -1);
     }
 
     static int darkestCell(int[] pixels) {
-        return priorityCell(pixels, false);
+        return priorityCell(pixels, false, -1);
     }
 
-    private static int priorityCell(int[] pixels, boolean highlights) {
+    static float bias(String mode) {
+        return switch (mode) {
+            case "shadow-max" -> 2.1f;
+            case "shadow-plus" -> 1.4f;
+            case "shadow" -> .7f;
+            case "highlight" -> -.7f;
+            case "highlight-plus" -> -1.4f;
+            case "highlight-max" -> -2.1f;
+            case "highlight-4" -> -2.8f;
+            case "highlight-5" -> -3.5f;
+            case "highlight-6" -> -4.2f;
+            case "highlight-7" -> -4.9f;
+            default -> 0f;
+        };
+    }
+
+    static int priorityCell(int[] pixels, boolean highlights, int previous) {
         int best = 14;
         int shadowCell = 14;
         int bestMean = -1;
         int darkest = 255;
+        int previousMean = -1;
         for (int cell = 0; cell < 24; cell++) {
             int sum = 0;
             int left = (cell % 6) * 8;
@@ -29,9 +46,16 @@ final class KonoHighlightMetering {
                 }
             }
             int mean = sum / 72;
+            if (cell == previous) previousMean = mean;
             if (mean < darkest) {darkest=mean;shadowCell=cell;}
             if (mean > bestMean) { bestMean = mean; best = cell; }
         }
+        // Stay on the chosen cell while it is still (nearly) the brightest/darkest one. Only ranking counts
+        // here, not absolute levels: metering a bright cell pulls it down to mid-grey, so an absolute
+        // ">= 160" test to stay would drop it, the frame would brighten, and the loop would pump.
+        if (previousMean >= 0 && bestMean - darkest >= 20 && (highlights
+                ? bestMean - previousMean < 12
+                : previousMean - darkest < 12)) return previous;
         if (bestMean-darkest<30) return -1;
         return highlights ? (bestMean>=160 ? best : -1) : (darkest<=95 ? shadowCell : -1);
     }

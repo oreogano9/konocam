@@ -55,7 +55,7 @@ class SelectNode {
 const catalog = JSON.parse(fs.readFileSync(new URL('../web/nomo-cameras/cameras.json', import.meta.url), 'utf8'));
 let autostarts = 0, browsers = 0, deferred = 0, saved = '';
 const startup = vm.createContext({
-  createDoubleExposure: () => ({refresh:async()=>{},layout(){}}), getNativeBridge:()=>null,
+  createDoubleExposure: () => ({refresh:async()=>{},layout(){}}), DOUBLE_EXPOSURE_AVAILABLE:false, getNativeBridge:()=>null,
   doubleExposure:null,
   galleryRotationAnchor:null, mobileGallery:{}, galleryGrid:{},installGalleryRotationAnchor:()=>({}),
   state: {}, lookSelect: new SelectNode(), cameraLookSelect: new SelectNode(),
@@ -65,7 +65,7 @@ const startup = vm.createContext({
   loadFilterCatalog: async () => catalog,
   readStoredSelectedCamera: () => catalog[1].filename,
   writeStoredSelectedCamera: value => {saved = value;},
-  syncCameraListSelection() {}, startAdaptiveShell() {}, scheduleNativePreviewRectUpdate() {},
+  syncCameraListSelection() {}, startAdaptiveShell() {}, scheduleNativePreviewRectUpdate() {}, getLiveViewAspect() {},
   setStatus() {}, syncIntensityControlState() {}, updateEffectControlState() {},
   updateMobileCameraState() {}, isMobileView: () => true, revealAppUi() {},
   queueMobileCameraAutostart() {autostarts++;},

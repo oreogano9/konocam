@@ -3,6 +3,7 @@ package com.konocam.app;
 import static org.junit.Assert.*;
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.media.MediaExtractor;
 import android.media.MediaMetadataRetriever;
@@ -53,8 +54,18 @@ public class KonoVideoDeveloperInstrumentedTest {
         KonoGalleryStore gallery=new KonoGalleryStore(context);
         CountDownLatch complete=new CountDownLatch(1);
         AtomicReference<JSObject> outcome=new AtomicReference<>();
+        AtomicReference<String> captureId=new AtomicReference<>();
+        AtomicReference<JSObject> preview=new AtomicReference<>();
+        var progress=new java.util.concurrent.CopyOnWriteArrayList<Integer>();
         KonoVideoDeveloper developer=new KonoVideoDeveloper(context,gallery,item->false,event->{
-            if("saved".equals(event.optString("state")) || "error".equals(event.optString("state"))) {outcome.set(event);complete.countDown();}
+            switch(event.optString("state")) {
+                case "preview" -> {if(event.optString("captureId").equals(captureId.get()))preview.set(event);}
+                case "progress" -> {if(event.optString("captureId").equals(captureId.get()))progress.add(event.optInt("percent"));}
+                case "saved", "error" -> {
+                    var item=event.optJSONObject("item");
+                    if((item==null?event:item).optString("captureId").equals(captureId.get())){outcome.set(event);complete.countDown();}
+                }
+            }
         });
         File raw=null;JSObject item=null;
         try {
@@ -69,14 +80,36 @@ public class KonoVideoDeveloperInstrumentedTest {
             android.graphics.Canvas canvas=new android.graphics.Canvas(image);
             android.graphics.Paint paint=new android.graphics.Paint();paint.setColor(Color.RED);canvas.drawRect(0,0,160,100,paint);
             paint.setColor(Color.BLUE);canvas.drawRect(160,140,320,240,paint);
-            for(int i=0;i<12;i++)fixture.addFrame(image,i*83_333L);
+            fixture.addFrame(image,0);
+            paint.setColor(Color.GREEN);canvas.drawRect(0,0,160,100,paint);
+            for(int i=1;i<12;i++)fixture.addFrame(image,i*83_333L);
             fixture.finish();image.recycle();
             assertTrue(raw.length()>0);
             int inputFrames=frames(raw);
+            captureId.set("video-"+raw.getParentFile().getName());
+            developer.cameraVisible(true);
+            developer.playbackVisible(true);
             developer.ready(raw);
+            Thread.sleep(600);
+            assertTrue("Video work must yield to the camera",progress.isEmpty());
+            developer.cameraVisible(false);
+            Thread.sleep(600);
+            assertTrue("Video work must also yield to playback",progress.isEmpty());
+            developer.playbackVisible(false);
             assertTrue("Export timed out",complete.await(90,TimeUnit.SECONDS));
             JSObject event=outcome.get();assertEquals(event.toString(),"saved",event.optString("state"));
             item=event.getJSObject("item");
+            assertNotNull("Queued video has a first-frame preview",preview.get());
+            String dataUrl=preview.get().getString("previewDataUrl");
+            assertNotNull(dataUrl);
+            byte[] jpeg=Base64.decode(dataUrl.substring(dataUrl.indexOf(',')+1),Base64.DEFAULT);
+            Bitmap thumbnail=BitmapFactory.decodeByteArray(jpeg,0,jpeg.length);
+            assertEquals(192,thumbnail.getWidth());assertEquals(144,thumbnail.getHeight());
+            int thumbnailTop=thumbnail.getPixel(25,20);thumbnail.recycle();
+            assertTrue("Use the red first frame, not the green frames after it",Color.red(thumbnailTop)>Color.green(thumbnailTop)+100);
+            assertEquals(Integer.valueOf(0),progress.get(0));
+            assertEquals(Integer.valueOf(99),progress.get(progress.size()-1));
+            for(int i=1;i<progress.size();i++)assertTrue(progress.get(i)>=progress.get(i-1));
             File output=new File(android.net.Uri.parse(item.getString("fileUrl")).getPath());
             assertTrue(output.isFile());assertEquals(inputFrames,frames(output));
             try(MediaMetadataRetriever metadata=new MediaMetadataRetriever()) {

@@ -2,6 +2,75 @@
 
 Don't think, take photos.
 
+## Android 1.0.6-beta.24 - Quiet Viewfinder and Exposure Swipe
+
+Long-press to cycle the camera overlay, full-screen live view and Quiet live
+view. Both shell-free views have a still-aspect selector and five landscape
+exposure detents. The Cameras grid shows denser 4:3 previews, and Gallery
+keeps an opaque surface during the camera handoff.
+See [release notes](docs/QUIET_VIEWFINDER_BETA24.md).
+
+## Android 1.0.6-beta.23 - Centered Viewfinder and Quick Controls
+
+The full-screen still viewfinder is centered, with a narrower control strip.
+Flash, Selfie, Out of Focus and Exposure Priority use quiet, transparent
+controls. The strip also shows the current zoom in millimeters.
+See [release notes](docs/CENTERED_VIEWFINDER_BETA23.md).
+
+## Android 1.0.6-beta.22 - Direct Flash Only
+
+Flash On uses one rear LED burst and a fresh exposure. It never falls back to
+metered preflash. If the LED cannot turn on, capture stops instead of silently
+taking an unlit photo. Flash Off is unchanged.
+
+## Android 1.0.6-beta.21 - Full-Sensor Viewfinder and Gallery Reveal
+
+Regular Android stills keep the full 4:3 sensor framing. In full-screen mode,
+the live view sits against the phone's physical bottom edge, with Flash and
+Selfie in a five-slot strip on the opposite side. New gallery shots show a
+blurred preview that fades away once the developed thumbnail is ready.
+See [release notes](docs/FULL_SENSOR_BETA21.md).
+
+## Android 1.0.6-beta.20 - Gallery Transition and Fast Flash
+
+The gallery stays visible when opened after a capture, including during
+orientation changes. Full-screen still shooting has flash and selfie controls
+on the phone's physical top edge. Rear flash uses a short LED burst and a fresh
+exposure instead of waiting for a metering preflash, with a compatibility
+fallback. See [SD_CARD_BETA20.md](docs/SD_CARD_BETA20.md).
+
+## Android 1.0.6-beta.7 - SD Choices, Favorites and INS 70 Fit
+
+The SD photo editor's style list shares camera favorites, star labels and the
+same favorites-first ordering as Cameras. Ratings refresh on reopening without
+moving choices mid-session. SD browsing asks for JPEG/PNG, RAW or Both before
+loading photos. INS 70 now fills its slightly taller-than-square opening without
+stretching or vertical gaps. See [SD_CARD_BETA7.md](docs/SD_CARD_BETA7.md).
+
+## Android 1.0.6-beta.6 - Responsive SD Photo Strip
+
+SD browsing uses one vertical, borderless photo strip without visible filenames.
+Back/Close remain usable while opening or developing a card photo; the hold menu
+hides immediately and cancelled work cannot take over a newer screen. Thumbnail
+IO is separate from selected-photo reads and gallery work. Full-size sources use
+temporary local-file transport instead of large base64 bridge messages.
+Processing/export quality and existing import history are unchanged.
+Details: [SD_CARD_BETA6.md](docs/SD_CARD_BETA6.md).
+
+## Android 1.0.6-beta.5 - SD / USB Photos
+
+Automatically opens the approved card's photo browser while KONO is foregrounded
+and not busy shooting/editing. Supports RAW/JPEG/PNG from Sony or other sources.
+Explicit Save develops into the normal KONO gallery and Android Photos; original
+card files stay untouched. Content-based import history prevents repeat imports
+across restarts, reconnections and renames, with resumable Photos export.
+
+Verified: 102 native unit tests and 33 app regression scripts. Real card/reader
+behavior still needs phone testing. This is beta only; stable is unchanged.
+Details and test steps: [SD_CARD_BETA5.md](docs/SD_CARD_BETA5.md).
+
+Earlier entries below are historical and may describe superseded behavior.
+
 KONO CAM is a Capacitor analogue camera app with native iOS and Android capture, local gallery storage, NOMO-style camera filters, and AltStore distribution tooling.
 
 The current Android stabilization build is intentionally still-photo only. GIF/video and Spektrafilm are not included on Android.

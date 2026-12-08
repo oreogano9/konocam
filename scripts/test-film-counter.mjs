@@ -54,6 +54,6 @@ const app=fs.readFileSync(new URL('../web/app.js',import.meta.url),'utf8');
 const capture=app.slice(app.indexOf('async function saveCurrentCameraFrame'),app.indexOf('function finishCameraAcquisition'));
 assert.match(capture,/if \(nativeResult\?\.item\) \{\s*commitFilmShot/);
 assert.match(capture,/if\(nativeSaved\)commitFilmShot/);
-assert.equal((capture.match(/commitFilmShot\(/g)||[]).length,4);
+assert.equal((capture.match(/commitFilmShot\(/g)||[]).length,5);
 assert.match(capture,/if \(event\?\.captureId\) commitFilmShot\(event.captureId, shotRollId\)/);
 console.log('Film counter: persisted 24/36 rolls, dedup/failure/new-roll guards, finished stop, all sprite boundaries/frame-two swaps, interrupted/reduced animations and geometry passed.');

@@ -28,24 +28,24 @@ final class KonoDoubleExposureStore {
     JSObject state() throws Exception {
         JSObject pair = read();
         if (pair == null) return new JSObject().put("pending", false);
-        return new JSObject().put("pending", true).put("camera", pair.optString("camera"))
+        return new JSObject().put("pending", true).put("camera", pair.optString("camera")).put("firstId",pair.optString("firstId"))
             .put("revision",pair.optString("firstId")+"-"+pair.optInt("guideVersion",1))
-            .put("fileUrl", Uri.fromFile(new File(directory,"guide.png")).toString())
+            .put("fileUrl", Uri.fromFile(new File(directory,pair.optInt("guideVersion",1)>=4?"guide.jpg":"guide.png")).toString())
             .put("angle",pair.getJSObject("payload",new JSObject()).optInt("doubleExposureAngle"))
             .put("width", pair.optInt("width")).put("height", pair.optInt("height"));
     }
 
-    void first(byte[] original, JSObject item, JSObject payload, byte[] guide) throws Exception {
-        write("first.raw.jpg", original);
-        write("guide.png",guide);
+    void first(JSObject item, JSObject payload, byte[] guide) throws Exception {
+        write("guide.jpg",guide);
         BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;
         BitmapFactory.decodeByteArray(guide,0,guide.length,bounds);
         int w=bounds.outWidth,h=bounds.outHeight;
         if(w<1 || h<1)throw new java.io.IOException("Unable to create exposure guide");
         JSObject pair = new JSObject().put("camera",payload.optString("doubleExposureCamera"))
             .put("firstId",item.optString("captureId")).put("firstItemId",item.optString("id"))
-            .put("width",w).put("height",h).put("payload",payload).put("guideVersion",2);
+            .put("width",w).put("height",h).put("payload",payload).put("guideVersion",4);
         write("pair.json",pair.toString().getBytes(StandardCharsets.UTF_8));
+        new File(directory,"first.raw.jpg").delete();
     }
 
     byte[] firstOriginal(JSObject item) throws Exception {
@@ -56,13 +56,13 @@ final class KonoDoubleExposureStore {
     }
 
     void updateGuide(JSObject pair, byte[] guide) throws Exception {
-        write("guide.png",guide);pair.put("guideVersion",2);
+        write("guide.jpg",guide);pair.put("guideVersion",4);
         write("pair.json",pair.toString().getBytes(StandardCharsets.UTF_8));
     }
 
     void clear() {
         journal.delete();
-        for(String name:new String[]{"first.png","first.raw.jpg","guide.png"})new File(directory,name).delete();
+        for(String name:new String[]{"first.png","first.raw.jpg","guide.png","guide.jpg"})new File(directory,name).delete();
     }
 
     private void write(String name, byte[] bytes) throws Exception {

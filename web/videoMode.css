@@ -24,5 +24,31 @@
 .camera-video-dot {width:12px;height:12px;border:2px solid var(--video-recording-red);border-radius:50%;box-sizing:border-box;}
 .camera-video-controls[data-active="true"] .camera-video-dot {background:var(--video-recording-red);}
 .camera-video-controls[data-paused="true"] .camera-video-dot {background:transparent;}
+.camera-video-pause {
+  display: none;
+  position: absolute;
+  inset: 0;
+  place-items: center;
+  pointer-events: none;
+  z-index: 8;
+}
+body:has(.camera-video-controls:not([hidden])[data-active="true"][data-paused="true"]) .camera-video-pause {
+  display: grid;
+}
+.camera-video-pause span {
+  display: flex;
+  gap: 8px;
+  transform: rotate(var(--gallery-icon-angle, 0deg));
+}
+.camera-video-pause span::before,
+.camera-video-pause span::after {
+  content: "";
+  width: 9px;
+  height: clamp(26px, 9vmin, 44px);
+  border-radius: 2px;
+  background: var(--video-recording-red);
+  opacity: .7;
+  box-shadow: 0 1px 4px #0008;
+}
 body.video-mode-active .double-exposure-button,
 body.video-mode-active #doubleExposureGuide {display:none!important;}

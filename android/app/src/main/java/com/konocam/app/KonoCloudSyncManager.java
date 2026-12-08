@@ -18,6 +18,7 @@ import androidx.work.WorkerParameters;
 
 import com.getcapacitor.JSObject;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 import android.util.Xml;
 import org.xmlpull.v1.XmlPullParser;
@@ -206,7 +207,7 @@ final class KonoCloudSyncManager {
 
     void enqueue(JSObject item) {
         if (item == null || !"photo".equals(item.optString("mediaType", "photo"))) return;
-        if (!eligible(item) || item.optBoolean("processing", false)) return;
+        if (!uploadEligible(item) || item.optBoolean("processing", false)) return;
         String id = clean(item.optString("id", ""));
         if (id.isBlank()) return;
         if (deletionMarker(context, id).exists()) return;
@@ -258,6 +259,34 @@ final class KonoCloudSyncManager {
 
     static boolean eligible(JSONObject item) {
         return KonoSharedGalleryPolicy.eligible(item.optLong("createdAt", 0), item.optString("mediaType", "photo"));
+    }
+
+    /** Uploads (phone worker and the Mac hand-off) carry favorited photos only; deletions and pulls keep eligible(). */
+    static boolean uploadEligible(JSONObject item) {
+        return eligible(item) && KonoSharedGalleryPolicy.uploadAllowed(item.optBoolean("favorite", false));
+    }
+
+    /** The queue holds a snapshot; the favorite flag may have changed since, so ask the gallery record. */
+    private static boolean uploadEligibleNow(Context context, JSONObject queued) {
+        try {
+            File metadata = new File(new File(context.getFilesDir(), GALLERY_DIR), clean(queued.optString("id", "")) + ".json");
+            if (metadata.isFile()) return uploadEligible(new JSONObject(new String(readAll(metadata), StandardCharsets.UTF_8)));
+        } catch (Exception ignored) {}
+        return uploadEligible(queued);
+    }
+
+    /** Same as queueDeletion(fileUrl) for an item already in hand: no scan of every gallery JSON file. */
+    void queueDeletion(JSONObject item) throws Exception {
+        if (item == null || !eligible(item)) return;
+        String id = item.getString("id");
+        JSONObject marker = new JSONObject().put("id", id).put("createdAt", item.getLong("createdAt"))
+            .put("deletedAt", System.currentTimeMillis());
+        synchronized (KonoCloudSyncManager.class) {
+            writeAtomic(new File(new File(context.getFilesDir(), DELETE_QUEUE_DIR), id + ".json"), marker.toString().getBytes(StandardCharsets.UTF_8));
+            writeAtomic(deletionMarker(context, id), marker.toString().getBytes(StandardCharsets.UTF_8));
+            new File(queueDirectory, id + ".json").delete();
+        }
+        if (preferences.getBoolean("enabled", false) && isAllowedMode(currentMode(), preferences)) schedule();
     }
 
     void queueDeletion(String fileUrl) throws Exception {
@@ -399,7 +428,7 @@ final class KonoCloudSyncManager {
             try {
                 JSONObject item = new JSONObject(new String(readAll(metadataFile), StandardCharsets.UTF_8));
                 if (!"photo".equals(item.optString("mediaType", "photo"))) continue;
-                if (!eligible(item) || item.optBoolean("processing", false)) continue;
+                if (!uploadEligible(item) || item.optBoolean("processing", false)) continue;
                 String id = clean(item.optString("id", ""));
                 if (id.isBlank()) continue;
                 File queueFile = new File(queueDirectory, id + ".json");
@@ -436,6 +465,394 @@ final class KonoCloudSyncManager {
             throw new AbandonedUploadException("Gallery record is not a photo");
         }
         return current;
+    }
+
+    // ---- Mac hand-off: a USB-connected Mac uploads queued photos for the phone (KONO Mac Mods "cloud" stage). ----
+    // The phone copies a batch plus its exact upload plan where adb can read it; the Mac uploads the same keys
+    // and reports back; only then does the phone clear those queue entries and write receipts.
+    static final String HANDOFF_DIR = "MacHandoff";
+    private static final java.util.regex.Pattern HANDOFF_ID = java.util.regex.Pattern.compile("[A-Za-z0-9._-]{1,128}");
+
+    private static File handoffDirectory(Context context) throws IOException {
+        File base = context.getExternalFilesDir(HANDOFF_DIR);
+        if (base == null) throw new IOException("Shared storage unavailable");
+        if (!base.isDirectory() && !base.mkdirs()) throw new IOException("Unable to create Mac hand-off folder");
+        return base;
+    }
+
+    private static void deleteTree(File file) {
+        File[] children = file.listFiles();
+        if (children != null) for (File child : children) deleteTree(child);
+        file.delete();
+    }
+
+    private static String lastSegment(String key) { return key.substring(key.lastIndexOf('/') + 1); }
+
+    private static final Object HANDOFF_LOCK = new Object();
+
+    static JSONObject handoffExport(Context context, int maxItems, long maxBytes) throws Exception {
+        synchronized (HANDOFF_LOCK) { return handoffExportLocked(context, maxItems, maxBytes); }
+    }
+
+    private static JSONObject handoffExportLocked(Context context, int maxItems, long maxBytes) throws Exception {
+        SharedPreferences preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        File out = handoffDirectory(context);
+        File[] stale = out.listFiles(file -> file.isDirectory() && !"incoming".equals(file.getName()));
+        if (stale != null) for (File directory : stale) deleteTree(directory);
+        JSONObject status = new JSONObject()
+            .put("schema", 1)
+            .put("bucket", preferences.getString("bucket", DEFAULT_BUCKET))
+            .put("region", preferences.getString("region", DEFAULT_REGION))
+            .put("prefix", cleanPrefix(preferences.getString("prefix", DEFAULT_PREFIX)));
+        JSONArray items = new JSONArray();
+        File[] queue = new File(context.getFilesDir(), QUEUE_DIR).listFiles((directory, name) -> name.endsWith(".json"));
+        if (queue == null) queue = new File[0];
+        if (!preferences.getBoolean("enabled", false)) {
+            return status.put("disabled", true).put("items", items).put("remaining", queue.length);
+        }
+        java.util.Map<File, Long> captureDates = new java.util.HashMap<>();
+        for (File file : queue) {
+            long date = Long.MAX_VALUE;
+            try {
+                JSONObject queued = new JSONObject(new String(readAll(file), StandardCharsets.UTF_8));
+                date = queued.optLong("capturedAt", queued.optLong("createdAt"));
+            } catch (Exception ignored) {}
+            captureDates.put(file, date);
+        }
+        Arrays.sort(queue, Comparator.comparingLong((File file) -> captureDates.get(file)).thenComparing(File::getName));
+        long bytes = 0;
+        int skipped = 0;
+        for (File queueFile : queue) {
+            if (items.length() >= maxItems || bytes >= maxBytes) break;
+            byte[] snapshot;
+            try { snapshot = readAll(queueFile); } catch (Exception gone) { continue; }
+            JSONObject queued = new JSONObject(new String(snapshot, StandardCharsets.UTF_8));
+            String id = queued.optString("id", "");
+            // Anything unusual stays for the phone's own worker, which already knows how to discard it.
+            if (!HANDOFF_ID.matcher(id).matches() || !uploadEligibleNow(context, queued) || queued.optBoolean("processing", false)
+                || deletionMarker(context, id).exists()) { skipped += 1; continue; }
+            CloudUploadWorker.UploadPlan plan;
+            try {
+                plan = CloudUploadWorker.buildUploadPlan(context, preferences, currentGalleryItem(context, queued));
+            } catch (AbandonedUploadException abandoned) { skipped += 1; continue; }
+            File directory = new File(out, id);
+            if (!directory.mkdirs()) throw new IOException("Unable to create hand-off item");
+            JSONArray files = new JSONArray();
+            for (Object[] file : plan.files) {
+                File source = (File) file[1];
+                String name = lastSegment((String) file[0]);
+                try (InputStream input = new java.io.FileInputStream(source);
+                     java.io.OutputStream output = new java.io.FileOutputStream(new File(directory, name))) {
+                    byte[] buffer = new byte[1 << 16];
+                    for (int read; (read = input.read(buffer)) > 0; ) output.write(buffer, 0, read);
+                }
+                bytes += source.length();
+                files.put(new JSONObject().put("key", file[0]).put("name", name).put("contentType", file[2])
+                    .put("sha256", file[3]).put("size", source.length()));
+            }
+            for (Object[] object : plan.objects) {
+                byte[] body = (byte[]) object[1];
+                String name = lastSegment((String) object[0]);
+                writeAtomic(new File(directory, name), body);
+                files.put(new JSONObject().put("key", object[0]).put("name", name).put("contentType", object[2])
+                    .put("sha256", sha256Hex(body)).put("size", body.length));
+            }
+            JSONObject planJson = new JSONObject()
+                .put("schema", 1)
+                .put("id", id)
+                .put("revision", plan.revision)
+                .put("queueSha256", sha256Hex(snapshot))
+                .put("files", files)
+                .put("publishName", "manifest.json")
+                .put("publishSha256", sha256Hex(plan.manifest))
+                .put("publishKeys", new JSONArray(Arrays.asList(plan.publishKeys())))
+                .put("tombstoneKey", plan.tombstoneKey());
+            writeAtomic(new File(directory, "plan.json"), planJson.toString(2).getBytes(StandardCharsets.UTF_8));
+            items.put(id);
+        }
+        return status.put("items", items).put("remaining", queue.length).put("bytes", bytes).put("skipped", skipped);
+    }
+
+    /** The Mac uploaded (or found tombstoned) these items. Clear each one only if its queue entry is unchanged. */
+    static JSONObject handoffCommit(Context context, String[] uploaded, String[] deleted) throws Exception {
+        synchronized (HANDOFF_LOCK) { return handoffCommitLocked(context, uploaded, deleted); }
+    }
+
+    private static JSONObject handoffCommitLocked(Context context, String[] uploaded, String[] deleted) throws Exception {
+        File out = handoffDirectory(context);
+        int cleared = 0, changed = 0;
+        java.util.LinkedHashMap<String, Boolean> ids = new java.util.LinkedHashMap<>();
+        for (String id : uploaded) ids.put(id.trim(), false);
+        for (String id : deleted) ids.put(id.trim(), true);
+        for (java.util.Map.Entry<String, Boolean> entry : ids.entrySet()) {
+            String id = entry.getKey();
+            if (!HANDOFF_ID.matcher(id).matches()) continue;
+            File directory = new File(out, id);
+            File planFile = new File(directory, "plan.json");
+            if (!planFile.isFile()) continue;
+            JSONObject plan = new JSONObject(new String(readAll(planFile), StandardCharsets.UTF_8));
+            File queueFile = new File(new File(context.getFilesDir(), QUEUE_DIR), id + ".json");
+            synchronized (KonoCloudSyncManager.class) {
+                if (queueFile.isFile() && sha256Hex(readAll(queueFile)).equals(plan.optString("queueSha256"))) {
+                    if (entry.getValue()) {
+                        writeAtomic(deletionMarker(context, id), new JSONObject()
+                            .put("id", id).put("observedAt", System.currentTimeMillis())
+                            .toString(2).getBytes(StandardCharsets.UTF_8));
+                    } else {
+                        writeAtomic(new File(new File(context.getFilesDir(), RECEIPT_DIR), id + ".json"), new JSONObject()
+                            .put("id", id).put("uploadedAt", System.currentTimeMillis()).put("shared", true)
+                            .put("uploadedBy", "mac").put("revision", plan.optString("revision"))
+                            .toString(2).getBytes(StandardCharsets.UTF_8));
+                    }
+                    if (!queueFile.delete()) throw new IOException("Unable to remove handed-off queue item");
+                    cleared += 1;
+                } else {
+                    changed += 1; // edited (or already uploaded) since export; the phone handles the newer version
+                }
+            }
+            deleteTree(directory);
+        }
+        File[] queue = new File(context.getFilesDir(), QUEUE_DIR).listFiles((directory, name) -> name.endsWith(".json"));
+        if (cleared > 0) context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putLong("lastSuccessAt", System.currentTimeMillis()).putString("lastError", "").apply();
+        return new JSONObject().put("cleared", cleared).put("changed", changed).put("remaining", queue == null ? 0 : queue.length);
+    }
+
+    // ---- Mac sources hand-off: clean originals + edit recipes for KONO Mac Mods (SSD folder JELLY SOURCES). ----
+    // Its own folder: handoffExport clears every MacHandoff subfolder except incoming. Read-only on the gallery.
+    private static final String SOURCES_DIR = "MacSources";
+
+    private static File sourcesDirectory(Context context) throws IOException {
+        File base = context.getExternalFilesDir(SOURCES_DIR);
+        if (base == null) throw new IOException("Shared storage unavailable");
+        if (!base.isDirectory() && !base.mkdirs()) throw new IOException("Unable to create Mac sources folder");
+        return base;
+    }
+
+    /** A file inside the private gallery, or null (missing, or a URL that points elsewhere). */
+    private static File galleryFileOrNull(Context context, String url) {
+        try {
+            if (url == null || url.isBlank()) return null;
+            File file = new File(Uri.parse(url).getPath()).getCanonicalFile();
+            String root = new File(context.getFilesDir(), GALLERY_DIR).getCanonicalPath() + File.separator;
+            return file.getPath().startsWith(root) && file.isFile() ? file : null;
+        } catch (Exception error) {
+            return null;
+        }
+    }
+
+    /** The same recipe the cloud upload stores (recipe.json). */
+    private static JSONObject sourceRecipe(JSONObject item) throws Exception {
+        JSONObject stored = item.optJSONObject("editRecipe");
+        return stored == null ? CloudUploadWorker.defaultRecipe(item.optString("filterFilename", "")) : new JSONObject(stored.toString());
+    }
+
+    private static void copySourceFile(File from, File to) throws Exception {
+        try (InputStream input = new java.io.FileInputStream(from);
+             java.io.OutputStream output = new java.io.FileOutputStream(to)) {
+            byte[] buffer = new byte[1 << 16];
+            for (int read; (read = input.read(buffer)) > 0; ) output.write(buffer, 0, read);
+        }
+    }
+
+    /** Writes MacSources/inventory.json: every photo that has its own clean original. Cheap: no image hashing. */
+    static JSONObject handoffSourcesInventory(Context context) throws Exception {
+        synchronized (HANDOFF_LOCK) {
+            JSONArray items = new JSONArray();
+            File[] metadataFiles = new File(context.getFilesDir(), GALLERY_DIR).listFiles((directory, name) -> name.endsWith(".json"));
+            if (metadataFiles != null) for (File metadata : metadataFiles) {
+                try {
+                    JSONObject item = new JSONObject(new String(readAll(metadata), StandardCharsets.UTF_8));
+                    String id = item.optString("id", "");
+                    if (!HANDOFF_ID.matcher(id).matches() || !"photo".equals(item.optString("mediaType", "photo"))
+                        || item.optBoolean("processing", false)) continue;
+                    File finished = galleryFileOrNull(context, item.optString("fileUrl"));
+                    File original = galleryFileOrNull(context, item.optString("originalFileUrl"));
+                    if (finished == null || original == null || original.equals(finished)) continue;
+                    File transparent = galleryFileOrNull(context, item.optString("transparentFileUrl"));
+                    items.put(new JSONObject().put("id", id)
+                        .put("filename", item.optString("filename", ""))
+                        .put("capturedAt", item.optLong("capturedAt", item.optLong("createdAt")))
+                        .put("recipeSha256", sha256Hex(sourceRecipe(item).toString().getBytes(StandardCharsets.UTF_8)))
+                        .put("originalSize", original.length())
+                        .put("originalModified", original.lastModified())
+                        .put("transparentSize", transparent == null ? 0 : transparent.length()));
+                } catch (Exception ignored) {}
+            }
+            writeAtomic(new File(sourcesDirectory(context), "inventory.json"),
+                new JSONObject().put("schema", 1).put("items", items).toString().getBytes(StandardCharsets.UTF_8));
+            return new JSONObject().put("items", items.length());
+        }
+    }
+
+    /** Copies these photos' originals and recipes to MacSources/batch/<id>/ with a files.json of hashes. */
+    static JSONObject handoffSourcesExport(Context context, String[] ids) throws Exception {
+        synchronized (HANDOFF_LOCK) {
+            File batch = new File(sourcesDirectory(context), "batch");
+            deleteTree(batch);
+            if (!batch.mkdirs()) throw new IOException("Unable to create sources batch");
+            File gallery = new File(context.getFilesDir(), GALLERY_DIR);
+            JSONArray exported = new JSONArray(), missing = new JSONArray();
+            for (String raw : ids) {
+                String id = raw.trim();
+                if (!HANDOFF_ID.matcher(id).matches()) continue;
+                try {
+                    JSONObject item = new JSONObject(new String(readAll(new File(gallery, id + ".json")), StandardCharsets.UTF_8));
+                    File finished = galleryFileOrNull(context, item.optString("fileUrl"));
+                    File original = galleryFileOrNull(context, item.optString("originalFileUrl"));
+                    if (finished == null || original == null || original.equals(finished)) { missing.put(id); continue; }
+                    File directory = new File(batch, id);
+                    if (!directory.mkdirs()) throw new IOException("Unable to create sources item");
+                    JSONObject files = new JSONObject();
+                    String originalName = original.getName().toLowerCase(Locale.ROOT).endsWith(".png") ? "original.png" : "original.jpg";
+                    copySourceFile(original, new File(directory, originalName));
+                    files.put(originalName, sha256Hex(new File(directory, originalName)));
+                    File transparent = galleryFileOrNull(context, item.optString("transparentFileUrl"));
+                    if (transparent != null) {
+                        copySourceFile(transparent, new File(directory, "transparent.png"));
+                        files.put("transparent.png", sha256Hex(new File(directory, "transparent.png")));
+                    }
+                    JSONObject recipe = new JSONObject().put("schema", 1).put("id", id)
+                        .put("filename", item.optString("filename", ""))
+                        .put("cameraName", item.optString("cameraName", ""))
+                        .put("capturedAt", item.optLong("capturedAt", item.optLong("createdAt")))
+                        .put("favorite", item.optBoolean("favorite", false))
+                        .put("editRecipe", sourceRecipe(item));
+                    byte[] recipeData = recipe.toString(2).getBytes(StandardCharsets.UTF_8);
+                    writeAtomic(new File(directory, "recipe.json"), recipeData);
+                    files.put("recipe.json", sha256Hex(recipeData));
+                    writeAtomic(new File(directory, "files.json"), files.toString(2).getBytes(StandardCharsets.UTF_8));
+                    exported.put(id);
+                } catch (Exception error) {
+                    missing.put(id);
+                }
+            }
+            return new JSONObject().put("items", exported).put("missing", missing);
+        }
+    }
+
+    /** Removes the last sources batch once the Mac has it. */
+    static JSONObject handoffSourcesClear(Context context) throws Exception {
+        synchronized (HANDOFF_LOCK) {
+            deleteTree(new File(sourcesDirectory(context), "batch"));
+            return new JSONObject();
+        }
+    }
+
+    // ---- Mac download hand-off: the Mac downloads shared cloud photos and pushes them to MacHandoff/incoming/<id>/. ----
+
+    /** Writes MacHandoff/inventory.json: which shared photos this phone already holds (by cloud ETag) and which to skip. */
+    static JSONObject handoffInventory(Context context) throws Exception {
+        synchronized (HANDOFF_LOCK) {
+            SharedPreferences preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            String prefix = cleanPrefix(preferences.getString("prefix", DEFAULT_PREFIX));
+            String scope = preferences.getString("bucket", DEFAULT_BUCKET) + "/" + prefix;
+            JSONObject have = new JSONObject();
+            JSONArray skip = new JSONArray();
+            File gallery = new File(context.getFilesDir(), GALLERY_DIR);
+            File[] metadataFiles = gallery.listFiles((directory, name) -> name.endsWith(".json"));
+            if (metadataFiles != null) for (File metadata : metadataFiles) {
+                try {
+                    JSONObject item = new JSONObject(new String(readAll(metadata), StandardCharsets.UTF_8));
+                    String id = item.optString("id", "");
+                    if (id.isBlank() || item.optString("cloudETag", "").isBlank() || !scope.equals(item.optString("cloudScope"))) continue;
+                    if (!new File(Uri.parse(item.optString("fileUrl")).getPath()).isFile()) continue;
+                    String transparent = item.optString("transparentFileUrl", "");
+                    if (!transparent.isBlank() && !new File(Uri.parse(transparent).getPath()).isFile()) continue;
+                    have.put(id, item.getString("cloudETag"));
+                } catch (Exception ignored) {}
+            }
+            for (String dir : new String[] {QUEUE_DIR, DELETED_DIR}) {
+                File[] files = new File(context.getFilesDir(), dir).listFiles((directory, name) -> name.endsWith(".json"));
+                if (files != null) for (File file : files) skip.put(file.getName().replaceFirst("\\.json$", ""));
+            }
+            JSONObject inventory = new JSONObject().put("schema", 1)
+                .put("bucket", preferences.getString("bucket", DEFAULT_BUCKET))
+                .put("region", preferences.getString("region", DEFAULT_REGION))
+                .put("prefix", prefix).put("scope", scope)
+                .put("sharedStartMs", SHARED_START_MS)
+                .put("have", have).put("skip", skip);
+            writeAtomic(new File(handoffDirectory(context), "inventory.json"), inventory.toString().getBytes(StandardCharsets.UTF_8));
+            JSONObject status = new JSONObject().put("have", have.length()).put("skip", skip.length())
+                .put("enabled", preferences.getBoolean("enabled", false));
+            return status;
+        }
+    }
+
+    /** Imports what the Mac pushed to MacHandoff/incoming/: every check pullGallery makes, then the same commit. */
+    static JSONObject handoffImport(Context context) throws Exception {
+        synchronized (HANDOFF_LOCK) {
+            SharedPreferences preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            String prefix = cleanPrefix(preferences.getString("prefix", DEFAULT_PREFIX));
+            String scope = preferences.getString("bucket", DEFAULT_BUCKET) + "/" + prefix;
+            File incoming = new File(handoffDirectory(context), "incoming");
+            File gallery = new File(context.getFilesDir(), GALLERY_DIR);
+            KonoGalleryStore store = KonoGalleryStore.forCloud(context);
+            JSONArray imported = new JSONArray(), failed = new JSONArray();
+            File[] folders = incoming.listFiles(File::isDirectory);
+            if (folders != null) for (File folder : folders) {
+                String id = folder.getName();
+                boolean claimed = false;
+                File developed = null, original = null, thumb = null, transparent = null;
+                boolean committed = false;
+                try {
+                    if (!HANDOFF_ID.matcher(id).matches() || !CloudUploadWorker.validId(id)) throw new IOException("bad id");
+                    JSONObject entry = new JSONObject(new String(readAll(new File(folder, "entry.json")), StandardCharsets.UTF_8));
+                    JSONObject manifest = entry.getJSONObject("manifest");
+                    JSONObject recipe = entry.getJSONObject("recipe");
+                    String etag = entry.getString("etag");
+                    if (!id.equals(entry.getString("id")) || !id.equals(manifest.getString("id"))) throw new IOException("id mismatch");
+                    if (deletionMarker(context, id).exists()) throw new IOException("deleted on this phone");
+                    if (new File(new File(context.getFilesDir(), QUEUE_DIR), id + ".json").exists()) throw new IOException("local edit pending");
+                    if (Instant.parse(manifest.getString("createdAt")).toEpochMilli() < SHARED_START_MS) throw new IOException("before shared start");
+                    String revision = manifest.getString("revision");
+                    if (!CloudUploadWorker.validId(revision)) throw new IOException("bad revision");
+                    String root = prefix + id + "/revisions/" + revision + "/";
+                    for (String field : new String[] {"originalKey", "developedKey", "thumbnailKey", "recipeKey"}) {
+                        if (!manifest.getString(field).startsWith(root) || manifest.getString(field).contains("..")) throw new IOException("path outside revision");
+                    }
+                    String transparentKey = manifest.optString("transparentKey", "");
+                    if (!validTransparentAsset(root, transparentKey, manifest.optString("transparentSHA256", ""))) throw new IOException("bad transparent asset");
+                    if (!KonoGalleryStore.claimSyncTransfer(id, HANDOFF_LOCK)) throw new IOException("phone is downloading it");
+                    claimed = true;
+                    String local = UUID.randomUUID().toString();
+                    boolean png = manifest.getString("originalKey").endsWith(".png");
+                    developed = copyVerified(new File(folder, "developed.jpg"), new File(gallery, id + "-cloud-" + local + ".jpg"), manifest.getString("developedSHA256"));
+                    original = copyVerified(new File(folder, png ? "original.png" : "original.jpg"), new File(gallery, id + "-original-" + local + (png ? ".png" : ".jpg")), manifest.getString("originalSHA256"));
+                    thumb = copyVerified(new File(folder, "thumbnail.jpg"), new File(gallery, id + "-thumb-" + local + ".jpg"), manifest.getString("thumbnailSHA256"));
+                    if (!transparentKey.isBlank()) transparent = copyVerified(new File(folder, "transparent.png"), new File(gallery, id + "-transparent-" + local + ".png"), manifest.getString("transparentSHA256"));
+                    committed = CloudUploadWorker.importCloudPhoto(context, preferences, store, id, etag, scope, manifest, recipe, developed, original, thumb, transparent);
+                    if (committed) imported.put(id); else failed.put(id + ": not imported");
+                } catch (Exception error) {
+                    failed.put(id + ": " + error.getMessage());
+                } finally {
+                    if (!committed) for (File file : new File[] {developed, original, thumb, transparent}) if (file != null) file.delete();
+                    if (claimed) KonoGalleryStore.releaseSyncTransfer(id, HANDOFF_LOCK);
+                    deleteTree(folder);
+                }
+            }
+            if (imported.length() > 0) store.syncMetadataChanged();
+            return new JSONObject().put("imported", imported.length()).put("importedIds", imported).put("failed", failed);
+        }
+    }
+
+    private static File copyVerified(File source, File target, String sha256) throws Exception {
+        if (!source.isFile()) throw new IOException("missing " + source.getName());
+        java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+        try (InputStream input = new FileInputStream(source); OutputStream output = new FileOutputStream(target)) {
+            byte[] buffer = new byte[1 << 16];
+            for (int read; (read = input.read(buffer)) > 0; ) { digest.update(buffer, 0, read); output.write(buffer, 0, read); }
+            output.flush();
+        }
+        if (!hex(digest.digest()).equalsIgnoreCase(sha256)) { target.delete(); throw new IOException("hash mismatch " + source.getName()); }
+        return target;
+    }
+
+    static void writeHandoffStatus(Context context, JSONObject status) throws Exception {
+        // One reply file per request, so overlapping callers never read each other's answer.
+        String nonce = status.optString("nonce", "");
+        String name = nonce.matches("[0-9a-f]{8,64}") ? "status-" + nonce + ".json" : "status.json";
+        writeAtomic(new File(handoffDirectory(context), name), status.toString(2).getBytes(StandardCharsets.UTF_8));
     }
 
     public static final class CloudUploadWorker extends Worker {
@@ -485,7 +902,7 @@ final class KonoCloudSyncManager {
                         if (isStopped() || !isAllowedMode(preferences.getString("mode", MODE_CAMERA), preferences)) return Result.success();
                         String queuedSnapshot = new String(readAll(queueFile), StandardCharsets.UTF_8);
                         JSONObject item = new JSONObject(queuedSnapshot);
-                        if (!eligible(item) || item.optBoolean("processing", false)) {
+                        if (!uploadEligibleNow(context, item) || item.optBoolean("processing", false)) {
                             queueFile.delete();
                             continue;
                         }
@@ -547,7 +964,27 @@ final class KonoCloudSyncManager {
             }
         }
 
+        /** One photo's upload: every S3 object and the publish step. Shared by the phone worker and the Mac hand-off. */
+        static final class UploadPlan {
+            final String id, prefix, revision;
+            final ArrayList<Object[]> files = new ArrayList<>();   // {key, File, contentType, sha256}
+            final ArrayList<Object[]> objects = new ArrayList<>(); // {key, byte[], contentType}
+            byte[] manifest;
+            UploadPlan(String id, String prefix, String revision) { this.id = id; this.prefix = prefix; this.revision = revision; }
+            String tombstoneKey() { return prefix + "_deleted/" + id + ".json"; }
+            String[] publishKeys() { return new String[] {prefix + id + "/manifest.json", prefix + "_shared/photos/" + id + ".json"}; }
+        }
+
         private static void uploadItem(Context context, SharedPreferences preferences, S3Client client, JSONObject item) throws Exception {
+            UploadPlan plan = buildUploadPlan(context, preferences, item);
+            for (Object[] file : plan.files) client.putFile((String) file[0], (File) file[1], (String) file[2], (String) file[3]);
+            for (Object[] object : plan.objects) client.put((String) object[0], (byte[]) object[1], (String) object[2]);
+            // Publish only after all files exist; a reader never sees a partial revision.
+            if (client.exists(plan.tombstoneKey()) || deletionMarker(context, plan.id).exists()) return;
+            for (String key : plan.publishKeys()) client.put(key, plan.manifest, "application/json");
+        }
+
+        static UploadPlan buildUploadPlan(Context context, SharedPreferences preferences, JSONObject item) throws Exception {
             String id = item.getString("id");
             File developed;
             try {
@@ -608,23 +1045,22 @@ final class KonoCloudSyncManager {
                 .put("thumbnailSHA256", sha256Hex(thumbnail))
                 .put("developedSHA256", developedHash);
 
-            client.putFile(originalKey, original, pngOriginal?"image/png":"image/jpeg", originalHash);
-            client.putFile(developedKey, developed, "image/jpeg", developedHash);
-            client.putFile(thumbnailKey, thumbnail, "image/jpeg", sha256Hex(thumbnail));
+            UploadPlan plan = new UploadPlan(id, prefix, revision);
+            plan.files.add(new Object[] {originalKey, original, pngOriginal?"image/png":"image/jpeg", originalHash});
+            plan.files.add(new Object[] {developedKey, developed, "image/jpeg", developedHash});
+            plan.files.add(new Object[] {thumbnailKey, thumbnail, "image/jpeg", manifest.getString("thumbnailSHA256")});
             if (transparent != null) {
                 String pngKey=root+"transparent.png",pngHash=sha256Hex(transparent);
-                client.putFile(pngKey,transparent,"image/png",pngHash);
+                plan.files.add(new Object[] {pngKey, transparent, "image/png", pngHash});
                 manifest.put("transparentKey",pngKey).put("transparentSHA256",pngHash);
             }
-            client.put(recipeKey, recipeData, "application/json");
-            client.put(manifestKey, manifest.toString(2).getBytes(StandardCharsets.UTF_8), "application/json");
-            // Publish only after all files exist; a reader never sees a partial revision.
-            if (client.exists(prefix + "_deleted/" + id + ".json") || deletionMarker(context, id).exists()) return;
-            client.put(prefix + id + "/manifest.json", manifest.toString(2).getBytes(StandardCharsets.UTF_8), "application/json");
-            client.put(prefix + "_shared/photos/" + id + ".json", manifest.toString(2).getBytes(StandardCharsets.UTF_8), "application/json");
+            plan.manifest = manifest.toString(2).getBytes(StandardCharsets.UTF_8);
+            plan.objects.add(new Object[] {recipeKey, recipeData, "application/json"});
+            plan.objects.add(new Object[] {manifestKey, plan.manifest, "application/json"});
+            return plan;
         }
 
-        private static JSONObject defaultRecipe(String filterFilename) throws Exception {
+        static JSONObject defaultRecipe(String filterFilename) throws Exception {
             JSONObject adjustments = new JSONObject();
             for (String key : new String[] { "exposure", "contrast", "highlights", "shadows", "whites", "blacks", "saturation", "temperature", "tint", "clarity", "dehaze", "sharpen", "vignette", "enhance" }) {
                 adjustments.put(key, 0);
@@ -689,7 +1125,7 @@ final class KonoCloudSyncManager {
             }
         }
 
-        private static boolean validId(String id) {
+        static boolean validId(String id) {
             return id.matches("[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}");
         }
 
@@ -800,6 +1236,23 @@ final class KonoCloudSyncManager {
                         (bytes,size)->prefs.edit().putString("syncPhase",KonoCloudProgress.format(current,remotePhotos.size(),"PNG",bytes,size)).apply());
                     JSONObject recipe = new JSONObject(new String(client.get(manifest.getString("recipeKey"), 1024 * 1024), StandardCharsets.UTF_8));
                     if (client.exists(prefix + "_deleted/" + id + ".json")) continue;
+                    committed = importCloudPhoto(context, prefs, store, id, entry.etag, scope, manifest, recipe, developed, original, thumb, transparent);
+                } finally {
+                    if (!committed) { developed.delete(); original.delete(); thumb.delete(); if(transparent!=null)transparent.delete(); }
+                }
+                } finally {
+                    if(claimedId!=null)KonoGalleryStore.releaseSyncTransfer(claimedId,client);
+                    checked++;
+                    prefs.edit().putString("syncPhase", KonoCloudProgress.format(checked, remotePhotos.size(), "Checking photos", 0, 0)).apply();
+                }
+            }
+        }
+
+        /** Commits a verified, downloaded cloud photo (phone download or Mac hand-off). Files must be in the gallery folder. */
+        static boolean importCloudPhoto(Context context, SharedPreferences prefs, KonoGalleryStore store, String id, String etag, String scope,
+                                        JSONObject manifest, JSONObject recipe, File developed, File original, File thumb, File transparent) throws Exception {
+                    long createdAt = Instant.parse(manifest.getString("createdAt")).toEpochMilli();
+                    String revision = manifest.getString("revision");
                     JSObject item = new JSObject().put("id", id).put("filename", "kono-" + id + ".jpg")
                         .put("fileUrl", Uri.fromFile(developed).toString()).put("originalFileUrl", Uri.fromFile(original).toString())
                         .put("thumbnailFileUrl", Uri.fromFile(thumb).toString()).put("createdAt", createdAt)
@@ -818,25 +1271,17 @@ final class KonoCloudSyncManager {
                         .put("orientation", manifest.optString("orientation", ""))
                         .put("editRecipe", recipe).put("mediaType", "photo").put("source", "native-android")
                         .put("processing", false).put("fileBacked", true).put("thumbnailBacked", true)
-                        .put("cloudETag", entry.etag).put("cloudScope", scope).put("cloudRevision", revision)
+                        .put("cloudETag", etag).put("cloudScope", scope).put("cloudRevision", revision)
                         .put("cloudDeviceId", manifest.optString("deviceId", "")).put("exportSyncedPhoto", true);
                     if (transparent != null) item.put("transparentFileUrl",Uri.fromFile(transparent).toString());
-                    committed = store.importCloudRecord(item);
+                    boolean committed = store.importCloudRecord(item);
                     if (committed) {
                         writeAtomic(new File(new File(context.getFilesDir(), RECEIPT_DIR), id + ".json"),
                             new JSONObject().put("id", id).put("shared", true).toString().getBytes(StandardCharsets.UTF_8));
                         prefs.edit().putLong("galleryRevision", prefs.getLong("galleryRevision", 0) + 1).apply();
                         exportSyncedPhoto(context, prefs, store, item);
                     }
-                } finally {
-                    if (!committed) { developed.delete(); original.delete(); thumb.delete(); if(transparent!=null)transparent.delete(); }
-                }
-                } finally {
-                    if(claimedId!=null)KonoGalleryStore.releaseSyncTransfer(claimedId,client);
-                    checked++;
-                    prefs.edit().putString("syncPhase", KonoCloudProgress.format(checked, remotePhotos.size(), "Checking photos", 0, 0)).apply();
-                }
-            }
+                    return committed;
         }
 
         private static void exportSyncedPhoto(Context context, SharedPreferences prefs, KonoGalleryStore store, JSONObject item) throws Exception {
@@ -908,17 +1353,18 @@ final class KonoCloudSyncManager {
         sourceHash = KonoCameraSamples.requireHash(sourceHash);
         validateSampleRoot(context, cacheRoot);
         KonoCameraSamples.ensureDirectories(cacheRoot);
-        SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        S3Client client = sampleClient(prefs);
-        String prefix = cleanPrefix(prefs.getString("prefix", DEFAULT_PREFIX)) + "_camera-samples/v1/";
-        String remoteDescriptor = prefix + "samples/" + key + ".json";
         JSONObject local;
         byte[] pendingSnapshot;
         File pending = KonoCameraSamples.scoped(cacheRoot, "pending/" + key + ".json");
         synchronized (KonoCameraSamples.LOCK) {
             local = KonoCameraSamples.readDescriptor(cacheRoot, key);
+            if (local != null && local.optBoolean("localOnly")) return KonoCameraSamples.result(cacheRoot, local).put("synced", false);
             pendingSnapshot = pending.isFile() ? KonoCameraSamples.readBounded(pending, KonoCameraSamples.DESCRIPTOR_LIMIT) : null;
         }
+        SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        S3Client client = sampleClient(prefs);
+        String prefix = cleanPrefix(prefs.getString("prefix", DEFAULT_PREFIX)) + "_camera-samples/v1/";
+        String remoteDescriptor = prefix + "samples/" + key + ".json";
         // Immutable cache keys: reuse a published render rather than racing to replace it.
         if (client.exists(remoteDescriptor)) {
             JSONObject remote = new JSONObject(new String(client.get(remoteDescriptor, KonoCameraSamples.DESCRIPTOR_LIMIT), StandardCharsets.UTF_8));
@@ -1100,10 +1546,55 @@ final class KonoCloudSyncManager {
         "kono-gallery-rotation", "kono-zoom-haptics", "kono-photo-overlay", "kono-favorite-frames", "kono-camera-effect-overrides",
         "kono-visual-level", "kono-visual-level-click", "kono-shell-battery",
         "kono-battery-appearance-v1", "kono-film-counter", "kono-focus-softness",
-        "kono-exposure-priority", "kono-zoom-70", "kono-defocus-each-shot", "kono-dark-grain", "kono-high-quality-zoom", "kono-video-grain");
+        "kono-exposure-priority", "kono-zoom-70", "kono-defocus-each-shot", "kono-dark-grain", "kono-high-quality-zoom", "kono-video-grain",
+        "kono-video-stabilization");
+
+    /** QR share: upload now (no queue, no favorites gate) to <prefix>_qr/<token>/ and return 7-day download links. */
+    static JSONObject shareForQr(Context context, java.util.List<File> files, java.util.List<String> names) throws Exception {
+        SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        if (prefs.getString("accessKey", "").isBlank() || prefs.getString("secret", "").isBlank()) {
+            throw new IOException("Cloud isn't set up: add the bucket keys in Settings first");
+        }
+        S3Client client = S3Client.from(prefs);
+        client.shareTraffic = true;
+        String prefix = cleanPrefix(prefs.getString("prefix", DEFAULT_PREFIX));
+        byte[] tokenBytes = new byte[12];
+        new java.security.SecureRandom().nextBytes(tokenBytes);
+        String token = hex(tokenBytes);
+        String root = prefix + "_qr/" + token + "/";
+        int seconds = 7 * 24 * 3600;
+        JSONArray photos = new JSONArray();
+        for (int i = 0; i < files.size(); i++) {
+            File file = files.get(i);
+            String name = safeShareName(names.get(i), i);
+            String type = name.toLowerCase(Locale.US).endsWith(".png") ? "image/png" : "image/jpeg";
+            String key = root + name;
+            client.putFile(key, file, type);
+            photos.put(new JSONObject().put("name", name)
+                .put("view", client.presignGet(key, seconds, null))
+                .put("download", client.presignGet(key, seconds, "attachment; filename=\"" + name + "\"")));
+        }
+        String url;
+        if (photos.length() == 1) {
+            url = photos.getJSONObject(0).getString("download");
+        } else {
+            String page = root + "index.html";
+            client.put(page, KonoQrShare.page(photos).getBytes(StandardCharsets.UTF_8), "text/html; charset=utf-8");
+            url = client.presignGet(page, seconds, null);
+        }
+        return new JSONObject().put("url", url).put("count", photos.length())
+            .put("expiresAt", System.currentTimeMillis() + seconds * 1000L);
+    }
+
+    private static String safeShareName(String name, int index) {
+        String clean = name == null ? "" : name.replaceAll("[^A-Za-z0-9._-]", "-");
+        if (clean.isBlank() || clean.startsWith(".")) clean = "photo-" + (index + 1) + ".jpg";
+        return String.format(Locale.US, "%02d-%s", index + 1, clean);
+    }
 
     private static final class S3Client {
         boolean settingsTraffic;
+        boolean shareTraffic;
         boolean sampleTraffic;
         final long sampleGeneration=sampleCancellationGeneration.get();
         private static final java.util.concurrent.atomic.AtomicLong sampleCancellationGeneration=new java.util.concurrent.atomic.AtomicLong();
@@ -1150,7 +1641,40 @@ final class KonoCloudSyncManager {
             putStream(key, new ByteArrayInputStream(body), body.length, contentType, sha256Hex(body));
         }
 
+        void putFile(String key, File file, String contentType) throws Exception {
+            try (InputStream input = new java.io.FileInputStream(file)) {
+                putStream(key, input, file.length(), contentType, sha256Hex(file));
+            }
+        }
+
+        /** SigV4 query-string presigned GET; disposition (optional) makes browsers download instead of show. */
+        String presignGet(String key, int seconds, String disposition) throws Exception {
+            String host = "us-east-1".equals(region) ? bucket + ".s3.amazonaws.com" : bucket + ".s3." + region + ".amazonaws.com";
+            String path = "/" + encodePath(key);
+            Instant now = Instant.now();
+            String timestamp = TIMESTAMP.format(now), day = DAY.format(now);
+            String scope = day + "/" + region + "/s3/aws4_request";
+            TreeMap<String, String> query = new TreeMap<>();
+            query.put("X-Amz-Algorithm", "AWS4-HMAC-SHA256");
+            query.put("X-Amz-Credential", accessKey + "/" + scope);
+            query.put("X-Amz-Date", timestamp);
+            query.put("X-Amz-Expires", String.valueOf(seconds));
+            query.put("X-Amz-SignedHeaders", "host");
+            if (!sessionToken.isBlank()) query.put("X-Amz-Security-Token", sessionToken);
+            if (disposition != null) query.put("response-content-disposition", disposition);
+            ArrayList<String> pairs = new ArrayList<>();
+            for (java.util.Map.Entry<String, String> pair : query.entrySet()) {
+                pairs.add(encodePath(pair.getKey()).replace("/", "%2F") + "=" + encodePath(pair.getValue()).replace("/", "%2F"));
+            }
+            String canonicalQuery = String.join("&", pairs);
+            String canonical = "GET\n" + path + "\n" + canonicalQuery + "\nhost:" + host + "\n\nhost\nUNSIGNED-PAYLOAD";
+            String toSign = "AWS4-HMAC-SHA256\n" + timestamp + "\n" + scope + "\n" + sha256Hex(canonical.getBytes(StandardCharsets.UTF_8));
+            byte[] signingKey = hmac(hmac(hmac(hmac(("AWS4" + secretKey).getBytes(StandardCharsets.UTF_8), day), region), "s3"), "aws4_request");
+            return "https://" + host + path + "?" + canonicalQuery + "&X-Amz-Signature=" + hex(hmac(signingKey, toSign));
+        }
+
         void ensureActive() throws UploadPausedException {
+            if (shareTraffic) { if (Thread.currentThread().isInterrupted()) throw new UploadPausedException(); return; }
             if(sampleTraffic && sampleGeneration!=sampleCancellationGeneration.get())throw new UploadPausedException();
             if (Thread.currentThread().isInterrupted() || !preferences.getBoolean("enabled", false)
                 || (settingsTraffic ? MODE_BACKGROUND.equals(preferences.getString("mode", MODE_CAMERA))

@@ -2,7 +2,17 @@ export function adaptiveShellEnabled() {
   return true;
 }
 
-export function startAdaptiveShell(resync) {
+const EYEPIECE_SCALE = 2;
+export function compactApertureSize(width, height, filename, requestedAspect) {
+  const scale = Math.min(width / 941, height / 1672);
+  const aspect = requestedAspect || (filename === 'camera-46' ? 1 : filename === 'camera-25' ? .42553192 : 2 / 3);
+  const apertureWidth = 109 * EYEPIECE_SCALE, apertureHeight = 175 * EYEPIECE_SCALE;
+  const frameHeight = Math.min(apertureHeight, apertureWidth / .75);
+  const h = Math.min(frameHeight, frameHeight * .75 / aspect);
+  return {width: h * aspect * scale, height: h * scale};
+}
+
+export function startAdaptiveShell(resync, getAspect) {
   const body = document.body;
   const frame = document.querySelector('.camera-device-frame');
   const slot = document.querySelector('#cameraPreviewSlot');
@@ -105,11 +115,19 @@ export function startAdaptiveShell(resync) {
       batteryIndicator.setScale(scale);counter.setScale(scale);
       eyepieceArt.style.width = artwork.style.width;
       eyepieceArt.style.height = artwork.style.height;
-      // Enlarge only the eyepiece; preserve the original full-resolution shell.
-      const apertureWidth = 109 * 4 / 3, apertureHeight = 175 * 4 / 3;
-      const aspect = look?.value === 'camera-46' ? 1 : look?.value === 'camera-25' ? .42553192 : 2 / 3;
-      const pw = Math.min(apertureWidth, apertureHeight * aspect), ph = pw / aspect;
-      for (const [key, value] of Object.entries({x:ox + (941 - 168 - pw/2)*scale, y:oy + (797.5-ph/2)*scale, w:pw*scale, h:ph*scale, border:0}))
+      // Enlarge only the eyepiece; the full-resolution shell stays as it is. The copy is cut along the
+      // eyepiece's own pill-shaped outer ring (art x 620-982, y 67-246, end radius ~91; see adaptiveShell.css),
+      // so the real body, its edge rails and texture show around it. It scales about the aperture centre
+      // (797.5, 156), then moves inward until the ring sits inside the body-edge rails (art y 17-46) and down
+      // a little so it clears the double-exposure button. The dial overlaps its lower end and stays on top.
+      const EYEPIECE_DOWN = 20;                                  // art x units (portrait: down)
+      const EYEPIECE_IN = Math.max(0, 50 - (156 + (67 - 156) * EYEPIECE_SCALE)); // art y units (portrait: left)
+      eyepieceArt.style.setProperty('--eyepiece-scale', String(EYEPIECE_SCALE));
+      eyepieceArt.style.setProperty('--eyepiece-tx', EYEPIECE_DOWN * scale + 'px');
+      eyepieceArt.style.setProperty('--eyepiece-ty', EYEPIECE_IN * scale + 'px');
+      const eyepieceShift = 0;
+      const {width:pw, height:ph} = compactApertureSize(w,h,look?.value,getAspect?.());
+      for (const [key, value] of Object.entries({x:ox + (941 - 156 - EYEPIECE_IN)*scale - pw/2, y:oy + (797.5 + EYEPIECE_DOWN)*scale - ph/2, w:pw, h:ph, border:0}))
         frame.style.setProperty('--adaptive-' + key, value + 'px');
       put(document.getElementById('cameraFlashToggleButton'), 723, 87, 98, 98);
       put(document.getElementById('cameraFacingToggleButton'), 103, 87, 124, 124);

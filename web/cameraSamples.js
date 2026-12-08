@@ -1,14 +1,19 @@
-export const SAMPLE_VERSION = 'camera-samples-v3-fixed-frame-canvas';
+import {cameraRenderOrder} from './cameraBrowser.js';
+
+export const SAMPLE_VERSION = 'camera-samples-v5-nomo-stages';
+// Chooser cards are ~220 px wide: render tiny so samples cost little time, battery and storage.
+const SAMPLE_MAX_SIDE = 320;
 export const ratingKey = id => `kono-camera-rating:${id}`;
 export const sampleKey = id => `kono-camera-sample:${id}`;
 
 // Chooser sizing must not read the selected shooting camera's loaded overlays.
 export function cameraSampleSize(filename, sourceWidth=1536, sourceHeight=1024) {
-  if(filename==='camera-46')return {width:1024,height:1024};
+  const side=SAMPLE_MAX_SIDE;
+  if(filename==='camera-46')return {width:side,height:side};
   if(filename==='camera-25')return sourceWidth>sourceHeight
-    ? {width:1024,height:Math.round(1024*.41841003)}
-    : {width:Math.round(1024*.41841003),height:1024};
-  const scale=Math.min(1,1024/Math.max(sourceWidth,sourceHeight));
+    ? {width:side,height:Math.round(side*.41841003)}
+    : {width:Math.round(side*.41841003),height:side};
+  const scale=Math.min(1,side/Math.max(sourceWidth,sourceHeight));
   return {width:Math.max(1,Math.round(sourceWidth*scale)),height:Math.max(1,Math.round(sourceHeight*scale))};
 }
 
@@ -41,7 +46,44 @@ export async function hashSample(value) {
   return [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map(n => n.toString(16).padStart(2, '0')).join('');
 }
 
-export function createCameraSamples({storage, cameras, recipe, bridge, toUrl, safe, changed, defaultSource}) {
+const CAROUSEL_KEY = 'kono-camera-favorite-carousel';
+const RECENT_MS = 30 * 24 * 60 * 60 * 1000;
+const HOLD_MS = 4500;
+
+export function chooseFavoriteCameraSamples(storage, favorites, random=Math.random, now=Date.now()) {
+  let previous = [];
+  try { previous = JSON.parse(storage.getItem(CAROUSEL_KEY) || '[]'); } catch { /* Reset the selection only. */ }
+  if (!Array.isArray(previous)) previous = [];
+  const tiers = [[],[],[],[]];
+  for (const photo of favorites) {
+    const recent = photo.capturedAt >= now - RECENT_MS;
+    tiers[photo.raw ? recent ? 0 : 1 : recent ? 2 : 3].push(photo);
+  }
+  const selected = [];
+  for (const tier of tiers) {
+    for (const id of previous) {
+      if (selected.length >= 5) break;
+      const index = tier.findIndex(photo=>photo.id===id);
+      if (index >= 0) selected.push(tier.splice(index,1)[0]);
+    }
+    while (tier.length && selected.length < 5) selected.push(tier.splice(Math.floor(random()*tier.length),1)[0]);
+  }
+  const ids = selected.map(photo=>photo.id);
+  if (JSON.stringify(ids) !== JSON.stringify(previous)) storage.setItem(CAROUSEL_KEY,JSON.stringify(ids));
+  return selected;
+}
+
+async function preloadSample(sample) {
+  await Promise.all([sample.url,sample.frameUrl].filter(Boolean).map(async url=>{
+    const image=new Image();
+    image.src=url;
+    await image.decode();
+  }));
+}
+
+export function createCameraSamples({storage, cameras, recipe, bridge, toUrl, safe, changed, defaultSource,
+  order=()=>[], visible=()=>[], galleryFavorites=async()=>[], carouselOpen=()=>true,
+  preload=preloadSample, report=()=>{}}) {
   const cache = new Map();
   const saved = new Map();
   const displayKey = id => `kono-camera-sample-display:${id}`;
@@ -59,31 +101,89 @@ export function createCameraSamples({storage, cameras, recipe, bridge, toUrl, sa
   let timer;
   let active = false;
   let running = false;
-  let focus;
   let revision = 0;
+  const carouselCache = new Map(), shown = new Map();
+  let favorites = [], favoritesExpires = 0, phase = 0, advanceAt = 0, preloadPending = false;
+  let favoritesReady = !bridge()?.listFavoriteCameraSampleSources;
   const canRun = () => active && !document.hidden && safe();
+  let lastWorkState;
+  const currentRound = () => carouselCache.get(favorites[phase]?.sourceHash);
+  const get = id => (favoritesReady ? (favorites.length ? currentRound()?.get(id) : cache.get(id)) : null) || {pending:true};
+  function showCard(id,fade=false) {
+    const sample=get(id);
+    const key=sample.key || (sample.error ? 'error' : 'pending');
+    if(shown.get(id)===key)return;
+    shown.set(id,key);
+    changed(id,{...sample,fade});
+  }
+  function showCurrent(fading=[]) {
+    for(const camera of cameras())showCard(camera.filename,fading.includes(camera.filename));
+  }
+  async function refreshSources(token) {
+    if (!bridge()?.listFavoriteCameraSampleSources || Date.now() < favoritesExpires) return;
+    const displayed = await galleryFavorites();
+    if (token !== revision || !canRun()) return;
+    let visibleFavoriteIds = displayed.filter(photo=>photo.fileUrl).map(photo=>photo.id);
+    // Fresh launch straight into Cameras: the gallery isn't loaded yet, so reuse the last carousel photos.
+    if (!visibleFavoriteIds.length) {
+      try { visibleFavoriteIds = JSON.parse(storage.getItem(CAROUSEL_KEY) || '[]').filter(id=>typeof id==='string'); }
+      catch { visibleFavoriteIds = []; }
+    }
+    const result = await bridge().listFavoriteCameraSampleSources({visibleFavoriteIds});
+    if (token !== revision || !canRun()) return;
+    const available = new Map((result.items || []).map(photo=>[photo.id,photo]));
+    for(const photo of displayed)if(photo.blob && !available.has(photo.id))available.set(photo.id,{...photo,fileUrl:null});
+    let previousIds=[];try{previousIds=JSON.parse(storage.getItem(CAROUSEL_KEY)||'[]');}catch{}
+    const chosen=chooseFavoriteCameraSamples(storage,[...available.values()]);
+    report(`carousel prev=${previousIds.join(',')} next=${chosen.map(p=>p.id+(p.raw?'R':'')+(p.fileUrl?'':'B')).join(',')} missing=${previousIds.filter(id=>!available.has(id)).join(',')}`);
+    const next = await Promise.all(chosen.map(async photo=>({
+      sourceHash:await hashSample(JSON.stringify([photo.id,photo.fileUrl ?? photo.blob?.size,photo.stamp])),
+      favoriteSourceFileUrl:photo.fileUrl, favoriteSourceBlob:photo.blob, sourceSize:{width:photo.width,height:photo.height},
+    })));
+    if (token !== revision || !canRun()) return;
+    // Right after launch the gallery may not be loaded yet: an empty answer is retried soon, not kept for a minute.
+    favoritesExpires = Date.now() + (next.length ? 60000 : 3000);
+    const wasReady=favoritesReady;
+    favoritesReady=true;
+    if (favorites.map(photo=>photo.sourceHash).join()===next.map(photo=>photo.sourceHash).join()) {
+      if(!wasReady && carouselOpen())showCurrent();
+      return;
+    }
+    favorites = next;
+    phase = 0;
+    // Samples of photos that left the carousel (and old full-size renders) are deleted, not kept forever.
+    if (next.length && bridge()?.pruneCameraSamples) {
+      bridge().pruneCameraSamples({keepSources:next.map(photo=>photo.sourceHash),version:SAMPLE_VERSION})
+        .then(result=>report(`Pruned ${result?.deleted ?? 0} unused sample files`)).catch(()=>{});
+    }
+    advanceAt = 0;
+    for(const key of carouselCache.keys())if(!favorites.some(photo=>photo.sourceHash===key))carouselCache.delete(key);
+    if(carouselOpen())showCurrent();
+  }
+
   const source = async id => {
     const local = storage.getItem(`kono-camera-sample-local:${id}`);
-    if (/^[a-f0-9]{64}$/.test(local || '')) return local;
+    if (/^[a-f0-9]{64}$/.test(local || '')) return {sourceHash:local};
     const custom = sampleDescriptor(storage, id);
-    if (custom) return custom.sourceHash;
+    if (custom) return {sourceHash:custom.sourceHash};
     if (!defaultHash) {
       const blob = await defaultSource();
       const result = await bridge().storeCameraSampleSource({dataUrl:await blobDataUrl(blob)});
       defaultHash = result.sourceHash;
     }
-    return defaultHash;
+    return {sourceHash:defaultHash};
   };
-  const config = async camera => {
-    const sourceHash = await source(camera.filename);
-    const metadata = await recipe(camera, null, {includeLut:false});
+  const config = async (camera, src) => {
+    const {sourceHash,sourceSize} = src;
+    if (!sourceHash) return null;
+    const metadata = await recipe(camera, sourceSize ?? null, {includeLut:false});
     const signature = await hashSample(JSON.stringify({version:SAMPLE_VERSION, sourceHash,
       camera:camera.filename, lut:camera.lutPath ?? camera.recipe ?? camera.filename, metadata}));
-    const existing = saved.get(camera.filename);
-    if (existing?.signature === signature) return {key:existing.key, sourceHash, signature};
-    const payload = await recipe(camera);
+    const existing = src.sourceSize ? null : saved.get(camera.filename);
+    if (existing?.signature === signature) return {...src,key:existing.key,signature};
+    const payload = await recipe(camera, sourceSize ?? null);
     const key = await hashSample(JSON.stringify({version:SAMPLE_VERSION,sourceHash,camera:camera.filename,payload}));
-    return {key,sourceHash,signature,...payload};
+    return {...src,key,signature,...payload};
   };
   const publishPending = (id, sourceHash, synced) => {
     const pendingKey = `kono-camera-sample-pending:${id}`;
@@ -105,8 +205,8 @@ export function createCameraSamples({storage, cameras, recipe, bridge, toUrl, sa
   async function ensure(camera) {
     if (!bridge()?.getCameraSample || !canRun()) return;
     const token = revision;
-    const job = await config(camera);
-    if (!canRun() || token !== revision) return;
+    const job = await config(camera,await source(camera.filename));
+    if (!job || !canRun() || token !== revision) return;
     const previous = cache.get(camera.filename);
     if (previous?.key === job.key && previous.url && previous.synced && !storage.getItem(`kono-camera-sample-pending:${camera.filename}`)) return;
     const retryAt = failures.get(camera.filename) || 0;
@@ -150,44 +250,146 @@ export function createCameraSamples({storage, cameras, recipe, bridge, toUrl, sa
     publishPending(camera.filename, job.sourceHash, synced);
     if(result.fileUrl)display(camera,job,result,synced);
   }
+
+  async function developRound(photo, target, token, needOpen=true) {
+    if(!carouselCache.has(photo.sourceHash))carouselCache.set(photo.sourceHash,new Map());
+    const round=carouselCache.get(photo.sourceHash);
+    for(const camera of target) {
+      if(!canRun() || token!==revision || (needOpen && !carouselOpen()))return;
+      const id=camera.filename, failureKey=`${photo.sourceHash}:${id}`;
+      if(round.has(id) || (failures.get(failureKey)||0)>Date.now())continue;
+      try {
+        const job=await config(camera,photo);
+        if(!canRun() || token!==revision || (needOpen && !carouselOpen()))return;
+        let result=await bridge().getCameraSample({key:job.key});
+        if(!result.fileUrl) {
+          const {favoriteSourceBlob,...payload}=job;
+          if(favoriteSourceBlob)payload.favoriteSourceDataUrl=await blobDataUrl(favoriteSourceBlob);
+          if(!canRun() || token!==revision || (needOpen && !carouselOpen()))return;
+          result=await bridge().renderCameraSample(payload);
+        }
+        if(token!==revision || (needOpen && !carouselOpen()))return;
+        if(!result.fileUrl)throw new Error('Sample file missing');
+        round.set(id,{key:job.key,url:toUrl(result.fileUrl),frameUrl:result.frameFileUrl ? toUrl(result.frameFileUrl) : null});
+        if(photo===favorites[phase])showCard(id);
+      } catch(error) {
+        failures.set(failureKey,Date.now()+30000);
+        report(`Favorite preview failed for ${id}: ${error?.message || 'unknown error'}`);
+      }
+    }
+  }
+
+  // Preload: every style for every carousel photo, one render per step so fades never wait. Runs while Cameras
+  // or Gallery is open (canRun), starting with the photo on screen and the cards in view. Renders persist on disk.
+  async function preloadOne(token) {
+    const list=cameraRenderOrder(cameras(),order(),visible());
+    for(let offset=0;offset<favorites.length;offset++) {
+      const photo=favorites[(phase+offset)%favorites.length];
+      const round=carouselCache.get(photo.sourceHash);
+      const camera=list.find(camera=>!round?.has(camera.filename) && !((failures.get(`${photo.sourceHash}:${camera.filename}`)||0)>Date.now()));
+      if(!camera)continue;
+      await developRound(photo,[camera],token,false);
+      return true;
+    }
+    return false;
+  }
+
+  async function stepCarousel(token) {
+    if(!carouselOpen())return;
+    const onScreen=()=>{
+      const ids=visible();
+      return ids.length ? ids : cameraRenderOrder(cameras(),order(),[]).slice(0,4).map(camera=>camera.filename);
+    };
+    const target=()=>{
+      const ids=onScreen();
+      const sorted=order();
+      const nearby=ids.map(id=>sorted.indexOf(id)).filter(index=>index>=0);
+      const adjacent=nearby.length ? [sorted[Math.min(...nearby)-1],sorted[Math.max(...nearby)+1]].filter(Boolean) : [];
+      return cameraRenderOrder(cameras(),sorted,[...ids,...adjacent]).slice(0,ids.length+2);
+    };
+    await developRound(favorites[phase],target(),token);
+    if(!canRun() || token!==revision || !carouselOpen())return;
+    showCurrent();
+    if(favorites.length<2)return;
+    if(!advanceAt)advanceAt=Date.now()+HOLD_MS;
+    const next=(phase+1)%favorites.length;
+    await developRound(favorites[next],target(),token);
+    if(!canRun() || token!==revision || !carouselOpen() || Date.now()<advanceAt)return;
+    const round=carouselCache.get(favorites[next].sourceHash);
+    const ids=onScreen();
+    if(!ids.length || !ids.every(id=>round?.has(id)))return;
+    await Promise.all(ids.map(async id=>{
+      try { await preload(round.get(id)); }
+      catch { round.delete(id); }
+    }));
+    if(!canRun() || token!==revision || !carouselOpen() || !onScreen().every(id=>ids.includes(id) && round.has(id)))return;
+    phase=next;
+    advanceAt=Date.now()+HOLD_MS;
+    showCurrent(ids);
+    report(`Shared camera preview ${phase+1}/${favorites.length}`);
+  }
+
   async function step() {
     clearTimeout(timer);
-    if (running || !canRun()) { if (active) timer=setTimeout(step,500); return; }
+    if (running) { if (active) timer=setTimeout(step,500); return; }
+    const workState = canRun() ? 'ready' : document.hidden ? 'hidden' : 'paused';
+    if (active && workState !== lastWorkState) {
+      lastWorkState = workState;
+      report(`Camera samples ${workState}`);
+    }
+    if (!canRun()) { if (active) timer=setTimeout(step,500); return; }
     running=true;
     const stepRevision=revision;
     try {
-      const ordered = cameras();
-      if (focus) ordered.sort((a,b) => Number(b.filename===focus)-Number(a.filename===focus));
-      for (const camera of ordered) {
-        if (!canRun() || stepRevision!==revision) break;
+      await refreshSources(stepRevision);
+      if(!canRun() || stepRevision!==revision)return;
+      if(favorites.length) {
+        if(carouselOpen())await stepCarousel(stepRevision);
+        if(canRun() && stepRevision===revision)preloadPending=await preloadOne(stepRevision);
+        return;
+      }
+      const attempted = new Set();
+      while (canRun() && stepRevision===revision) {
+        const camera = cameraRenderOrder(cameras(), order(), visible()).find(camera => !attempted.has(camera.filename));
+        if (!camera) break;
+        attempted.add(camera.filename);
         try { await ensure(camera); }
         catch (error) {
           failures.set(camera.filename, Date.now()+30000);
           if (!cache.get(camera.filename)?.url) changed(camera.filename,{error:true});
           console.warn('Camera sample paused',camera.filename,error);
+          report(`Camera sample failed for ${camera.filename}: ${error?.message || 'unknown error'}`);
         }
         await new Promise(resolve => setTimeout(resolve,120));
       }
-    } finally { running=false;if(active) timer=setTimeout(step,stepRevision!==revision?200:30000); }
+    } catch(error) {
+      report(`Camera samples paused: ${error?.message || 'unknown error'}`);
+    } finally {
+      running=false;
+      if(active)timer=setTimeout(step,stepRevision!==revision?200:favorites.length && (carouselOpen() || preloadPending)?350:carouselOpen() && bridge()?.listFavoriteCameraSampleSources?3000:30000);
+    }
   }
   document.addEventListener('visibilitychange', () => {
     revision++;
+    advanceAt=0;
     if (!document.hidden && active) timer=setTimeout(step,300);
   });
   return {
-    get:id => cache.get(id) || {pending:true},
+    get,
+    hasFavoriteCarousel:()=>favorites.length>0,
     setActive(value) {
       active=value;clearTimeout(timer);
       bridge()?.setCameraSampleActivity?.({active:value}).catch(()=>{});
       if(active)timer=setTimeout(step,200);
     },
-    invalidate() { revision++; failures.clear(); if(active) timer=setTimeout(step,200); },
+    invalidate() { revision++; failures.clear(); carouselCache.clear(); advanceAt=0;if(active) timer=setTimeout(step,200); },
+    refreshFavorites() { favoritesExpires=0;revision++;advanceAt=0;if(active) timer=setTimeout(step,200); },
     async assign(camera,blob) {
       const stored = await bridge().storeCameraSampleSource({dataUrl:await blobDataUrl(blob)});
       storage.setItem(`kono-camera-sample-pending:${camera.filename}`,stored.sourceHash);
       // Local choice is journaled only after the source exists in the app sandbox.
       storage.setItem(`kono-camera-sample-local:${camera.filename}`,stored.sourceHash);
-      revision++;focus=camera.filename;failures.clear();
+      revision++;failures.clear();
       if(active) timer=setTimeout(step,0);
       return stored;
     },

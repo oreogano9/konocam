@@ -21,7 +21,8 @@ export function createVideoIndicator({exit}) {
     root.hidden=!visible;close.disabled=active||busy;
     root.dataset.active=String(active);root.dataset.paused=String(paused);
     const seconds=Math.floor(durationMs/1000);
-    time.textContent=error?'!':busy?'…':`${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,'0')}${audio?'':' ◇'}`;
+    const display=error?'!':busy?'…':`${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,'0')}${audio?'':' ◇'}`;
+    if(time.textContent!==display)time.textContent=display;
     status.setAttribute('aria-label',error||`${active?(paused?'Paused':'Recording'):'Video ready. Hold to record.'}${audio?'':'. Microphone disabled'}`);
     root.title=error||'Hold to start or finish. Tap to pause or resume. Colour look only; no paper frames.';
   }};

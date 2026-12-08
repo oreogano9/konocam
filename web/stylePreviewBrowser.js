@@ -1,4 +1,4 @@
-import {createCameraBrowser} from './cameraBrowser.js';
+import {createCameraBrowser,cameraRenderOrder} from './cameraBrowser.js';
 import {hashSample} from './cameraSamples.js';
 
 export function createStylePreviewBrowser({getCameras,getRating,bridge,toUrl,recipe,source,onPick,onVisibility,onClose,beforeOpen=async()=>{},cancelOpen=()=>{}}) {
@@ -40,10 +40,11 @@ export function createStylePreviewBrowser({getCameras,getRating,bridge,toUrl,rec
     running=true;
     const token=revision;
     try {
-      const visible=new Set(browser.getVisibleCameraIds?.()||[]);
-      const cameras=[...getCameras()].sort((a,b)=>Number(visible.has(b.filename))-Number(visible.has(a.filename)));
-      for(const camera of cameras) {
-        if(!active || document.hidden || expired() || token!==revision)break;
+      const attempted=new Set();
+      while(active && !document.hidden && !expired() && token===revision) {
+        const camera=cameraRenderOrder(getCameras(),browser.getOrderedCameraIds(),browser.getVisibleCameraIds()).find(camera=>!attempted.has(camera.filename));
+        if(!camera)break;
+        attempted.add(camera.filename);
         try {
           const config=await recipe(camera,session);
           const key=await hashSample(JSON.stringify({version:'style-previews-v3-fixed-frame-canvas',config}));
@@ -67,7 +68,8 @@ export function createStylePreviewBrowser({getCameras,getRating,bridge,toUrl,rec
     else cleanup().then(()=>{if(active&&!expired()){bridge()?.setStylePreviewActivity?.({enabled:true});scheduleExpiry();timer=setTimeout(pump,0);}}).catch(()=>{});
   });
   return {
-    async open(selected) {
+    // beforeShow runs right before the strip appears (e.g. hide the SD editor without a camera-page gap).
+    async open(selected,beforeShow=()=>{}) {
       const openToken=++opening;
       await cleanup();
       if(openToken!==opening || document.hidden)return;
@@ -83,6 +85,7 @@ export function createStylePreviewBrowser({getCameras,getRating,bridge,toUrl,rec
       try {
         await beforeOpen();
         if(openToken!==opening || document.hidden) {cancelOpen();return;}
+        beforeShow();
         browser.open();
       } catch(error) {cancelOpen();throw error;}
     },

@@ -44,6 +44,7 @@ final class KonoGpuProcessor {
         varying vec2 vTexCoord;
         uniform sampler2D uSource;
         uniform sampler2D uCameraLut;
+        uniform float uSourceFbo;
         uniform vec2 uPixel;
         uniform float uIntensity;
         uniform float uExposure;
@@ -76,6 +77,7 @@ final class KonoGpuProcessor {
         }
 
         vec3 sourceAt(vec2 uv) {
+            if (uSourceFbo > 0.5) uv.y = 1.0 - uv.y;
             return texture2D(uSource, clamp(uv, vec2(0.0), vec2(1.0))).rgb;
         }
 
@@ -147,6 +149,7 @@ final class KonoGpuProcessor {
         uniform float uAlpha;
         uniform float uTiled;
         uniform int uBlendMode;
+        uniform float uBaseUploaded;
 
         vec3 blendColors(vec3 base, vec3 overlay) {
             // NOMO's Water stage uses its polynomial GPUImage soft-light shader.
@@ -162,7 +165,9 @@ final class KonoGpuProcessor {
         }
 
         void main() {
-            vec4 base = texture2D(uBase, vec2(vTexCoord.x, 1.0 - vTexCoord.y));
+            vec2 baseUv = vec2(vTexCoord.x, 1.0 - vTexCoord.y);
+            if (uBaseUploaded > 0.5) baseUv.y = vTexCoord.y;
+            vec4 base = texture2D(uBase, baseUv);
             vec2 overlayUv = (uDestinationToOverlay * vec3(vTexCoord, 1.0)).xy;
             bool inside = overlayUv.x >= 0.0 && overlayUv.x <= 1.0 && overlayUv.y >= 0.0 && overlayUv.y <= 1.0;
             if (uTiled > 0.5) overlayUv = fract(overlayUv);
@@ -178,7 +183,7 @@ final class KonoGpuProcessor {
         }
         """;
 
-    static final class OverlayLayer {
+    static final class OverlayLayer implements KonoNomoStages.Step {
         static final int NORMAL = 0;
         static final int MULTIPLY = 1;
         static final int SCREEN = 2;
@@ -217,8 +222,11 @@ final class KonoGpuProcessor {
     private int overlayProgram;
     private int darkroomProgram;
     private int focusProgram;
+    private int nomoProgram;
+    private final int[] nomoTextureWidth = new int[6];
+    private final int[] nomoTextureHeight = new int[6];
     private int framebuffer;
-    private final int[] textures = new int[5];
+    private final int[] textures = new int[6];
     private FloatBuffer vertices;
     private int lutHash;
     private boolean lutLoaded;
@@ -250,6 +258,15 @@ final class KonoGpuProcessor {
         Bitmap source, byte[] cameraLut, double intensity, JSObject effects,
         KonoFilmResponse film, int grainSeed, List<OverlayLayer> overlays, int rainbowColor
     ) throws Exception {
+        return process(source, cameraLut, intensity, effects, film, grainSeed, overlays, rainbowColor,
+            java.util.Collections.emptyList(), java.util.Collections.emptyList());
+    }
+
+    synchronized Bitmap process(
+        Bitmap source, byte[] cameraLut, double intensity, JSObject effects, KonoFilmResponse film,
+        int grainSeed, List<OverlayLayer> overlays, int rainbowColor,
+        List<KonoNomoStages.Step> before, List<KonoNomoStages.Step> after
+    ) throws Exception {
         int width = source.getWidth();
         int height = source.getHeight();
         try {
@@ -259,7 +276,6 @@ final class KonoGpuProcessor {
             GLES20.glGetIntegerv(GLES20.GL_MAX_TEXTURE_SIZE, maxTexture, 0);
             if (width > maxTexture[0] || height > maxTexture[0]) throw new IllegalArgumentException("Image exceeds GPU texture size");
 
-            GLES20.glUseProgram(program);
             uploadSourceTexture(textures[0], source, 0);
             int nextLutHash = Arrays.hashCode(cameraLut);
             if (!lutLoaded || nextLutHash != lutHash) {
@@ -275,10 +291,17 @@ final class KonoGpuProcessor {
             }
             ensureOutputTextures(width, height);
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, framebuffer);
-            attachOutputTexture(textures[2]);
+            GLES20.glViewport(0, 0, width, height);
+            int nativeSource = drawNomoSteps(before, 0, true, width, height);
+            int colorOutput = nativeSource == 2 ? 0 : 2;
+            GLES20.glUseProgram(program);
+            attachOutputTexture(textures[colorOutput]);
+            bindTexture(nativeSource, 0);
+            bindTexture(1, 1);
             bindVertices(program);
 
             uniform1i(program, "uSource", 0);
+            uniform1f(program, "uSourceFbo", before.isEmpty() ? 0 : 1);
             uniform1i(program, "uCameraLut", 1);
             uniform2f(program, "uPixel", 1f / width, 1f / height);
             uniform1f(program, "uIntensity", (float)clamp01(intensity));
@@ -308,9 +331,9 @@ final class KonoGpuProcessor {
             GLES20.glUseProgram(darkroomProgram);
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0);
-            attachOutputTexture(textures[0]);
-            GLES20.glActiveTexture(GLES20.GL_TEXTURE2);
-            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textures[2]);
+            int developedOutput = colorOutput == 2 ? 0 : 2;
+            attachOutputTexture(textures[developedOutput]);
+            bindTexture(colorOutput, 2);
             bindVertices(darkroomProgram);
             uniform1i(darkroomProgram, "uBase", 2);
             uniform2f(darkroomProgram, "uPixel", 1f/width, 1f/height);
@@ -327,15 +350,15 @@ final class KonoGpuProcessor {
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP,0,4);
             assertNoGlError("darkroom draw");
 
+            int currentOutput = drawNomoSteps(after, developedOutput, false, width, height);
             long overlayStart = android.os.SystemClock.elapsedRealtime();
-            int currentOutput = 0;
             if (overlays != null) {
                 for (OverlayLayer overlay : overlays) {
                     if (overlay == null || overlay.bitmap == null || overlay.bitmap.isRecycled() || overlay.alpha <= 0) continue;
                     // The source texture is no longer needed after the base pass, so reuse it
                     // as the ping-pong target instead of allocating a third full-size texture.
                     int nextOutput = currentOutput == 2 ? 0 : 2;
-                    drawOverlay(overlay, currentOutput, nextOutput, width, height);
+                    drawOverlay(overlay, currentOutput, nextOutput, width, height, false);
                     currentOutput = nextOutput;
                 }
             }
@@ -439,6 +462,7 @@ final class KonoGpuProcessor {
                 if (overlayProgram != 0) GLES20.glDeleteProgram(overlayProgram);
                 if (darkroomProgram != 0) GLES20.glDeleteProgram(darkroomProgram);
                 if (focusProgram != 0) GLES20.glDeleteProgram(focusProgram);
+                if (nomoProgram != 0) GLES20.glDeleteProgram(nomoProgram);
             }
             EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
             if (surface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, surface);
@@ -452,6 +476,9 @@ final class KonoGpuProcessor {
         overlayProgram = 0;
         darkroomProgram = 0;
         focusProgram = 0;
+        nomoProgram = 0;
+        Arrays.fill(nomoTextureWidth, 0);
+        Arrays.fill(nomoTextureHeight, 0);
         framebuffer = 0;
         Arrays.fill(textures, 0);
         vertices = null;
@@ -518,7 +545,137 @@ final class KonoGpuProcessor {
         GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, width, height, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null);
     }
 
-    private void drawOverlay(OverlayLayer overlay, int currentOutput, int nextOutput, int width, int height) {
+    private int drawNomoSteps(List<KonoNomoStages.Step> steps, int input, boolean uploaded, int width, int height) {
+        for (KonoNomoStages.Step step : steps) {
+            if (step instanceof OverlayLayer layer) {
+                int output = input == 0 ? 2 : 0;
+                drawOverlay(layer, input, output, width, height, uploaded);
+                input = output;
+            } else if (step instanceof KonoNomoStages.SkyLut sky) {
+                if (nomoProgram == 0) nomoProgram = linkProgram(VERTEX_SHADER, KonoNomoShader.FRAGMENT);
+                Bitmap atlas = lutBitmap(sky.rgb());
+                try { uploadBitmapTexture(textures[4], atlas, 4); }
+                finally { atlas.recycle(); }
+                int output = nomoTarget(width, height, input, -1, -1);
+                drawNomo(new KonoNomoStages.Effect(KonoNomoStages.SKY, sky.strength()), input, uploaded,
+                    4, output, width, height, null, 0, 0);
+                input = output;
+            } else if (step instanceof KonoNomoStages.Effect effect) {
+                if (nomoProgram == 0) nomoProgram = linkProgram(VERTEX_SHADER, KonoNomoShader.FRAGMENT);
+                input = drawNomoEffect(effect, input, uploaded, width, height);
+            }
+            uploaded = false;
+        }
+        return input;
+    }
+
+    private int drawNomoEffect(KonoNomoStages.Effect effect, int input, boolean uploaded, int width, int height) {
+        switch (effect.kind()) {
+            case KonoNomoStages.GAUSSIAN, KonoNomoStages.TILT:
+                return blurNomo(input, uploaded, effect.a(), -1, width, height);
+            case KonoNomoStages.MIX: {
+                int first = blurNomo(input, uploaded, effect.a(), -1, width, height);
+                int second = blurNomo(input, uploaded, effect.b(), first, width, height);
+                if (effect.d() != .5f) {
+                    int output = nomoTarget(width, height, first, second, -1);
+                    drawNomo(new KonoNomoStages.Effect(KonoNomoStages.LIGHT, effect.d()), second, false,
+                        -1, output, width, height, null, 0, 0);
+                    second = output;
+                }
+                int output = nomoTarget(width, height, first, second, -1);
+                drawNomo(new KonoNomoStages.Effect(KonoNomoStages.MIX, effect.c()), first, false,
+                    second, output, width, height, null, 0, 0);
+                return output;
+            }
+            default: {
+                int other = switch (effect.kind()) {
+                    case KonoNomoStages.HAZE -> blurNomo(input, uploaded, 2.5f * effect.a(), -1, width, height);
+                    case KonoNomoStages.FISHEYE -> blurNomo(input, uploaded, 12 * effect.b() / 2, -1, width, height);
+                    default -> -1;
+                };
+                int output = nomoTarget(width, height, input, other, -1);
+                drawNomo(effect, input, uploaded, other, output, width, height, null, 0, 0);
+                return output;
+            }
+        }
+    }
+
+    private int blurNomo(int input, boolean uploaded, float sigma, int keep, int width, int height) {
+        int horizontal = nomoTarget(width, height, input, keep, -1);
+        int vertical = nomoTarget(width, height, input, horizontal, keep);
+        float[] kernel = KonoNomoStages.gaussian(sigma);
+        float offset = Math.max(width, height) / 3000f;
+        KonoNomoStages.Effect blur = new KonoNomoStages.Effect(KonoNomoStages.GAUSSIAN, sigma);
+        drawNomo(blur, input, uploaded, -1, horizontal, width, height, kernel, offset / width, 0);
+        drawNomo(blur, horizontal, false, -1, vertical, width, height, kernel, 0, offset / height);
+        return vertical;
+    }
+
+    private int nomoTarget(int width, int height, int input, int second, int keep) {
+        // Texture 1 holds the camera LUT and texture 4 is used for uploaded overlays and tone curves.
+        for (int target : NOMO_TARGETS) {
+            if (target == input || target == second || target == keep) continue;
+            if (target > 2 && (nomoTextureWidth[target] != width || nomoTextureHeight[target] != height)) {
+                allocateOutputTexture(textures[target], 0, width, height);
+                nomoTextureWidth[target] = width;
+                nomoTextureHeight[target] = height;
+            }
+            return target;
+        }
+        throw new IllegalStateException("No free NOMO stage texture");
+    }
+
+    private static final int[] NOMO_TARGETS = {0, 2, 3, 5};
+
+    private void drawNomo(KonoNomoStages.Effect effect, int input, boolean uploaded, int other, int output,
+        int width, int height, float[] kernel, float dx, float dy) {
+        GLES20.glUseProgram(nomoProgram);
+        attachOutputTexture(textures[output]);
+        bindVertices(nomoProgram);
+        bindTexture(input, 0);
+        uniform1i(nomoProgram, "uImage", 0);
+        float[] tone = switch (effect.kind()) {
+            case KonoNomoStages.HIGHLIGHTS -> KonoNomoStages.highlights(effect.a());
+            case KonoNomoStages.LIGHT -> KonoNomoStages.curve(0, effect.a(), 1);
+            case KonoNomoStages.HAZE -> KonoNomoStages.hazeCurve(effect.a());
+            default -> null;
+        };
+        if (tone != null) {
+            ByteBuffer data = ByteBuffer.allocateDirect(tone.length);
+            for (float value : tone) data.put((byte)Math.round(value * 255));
+            data.flip();
+            bindTexture(4, 4);
+            setTextureParameters();
+            GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_LUMINANCE, tone.length, 1, 0,
+                GLES20.GL_LUMINANCE, GLES20.GL_UNSIGNED_BYTE, data);
+        }
+        bindTexture(tone != null ? 4 : input, 4);
+        uniform1i(nomoProgram, "uTone", 4);
+        // Bind a valid sampler even on drivers that evaluate both sides of shader branches.
+        bindTexture(other >= 0 ? other : input, 2);
+        uniform1i(nomoProgram, "uOther", 2);
+        uniform1i(nomoProgram, "uKind", effect.kind());
+        uniform1f(nomoProgram, "uUploaded", uploaded ? 1 : 0);
+        uniform2f(nomoProgram, "uSize", width, height);
+        GLES20.glUniform4f(GLES20.glGetUniformLocation(nomoProgram, "uParams"),
+            effect.a(), effect.b(), effect.c(), effect.d());
+        if (kernel != null) {
+            uniform2f(nomoProgram, "uStep", dx, dy);
+            // Six vec4s store 12 linear tap pairs, fitting the GLES2 fragment uniform budget.
+            uniform1f(nomoProgram, "uCenterWeight", kernel[0]);
+            GLES20.glUniform4fv(GLES20.glGetUniformLocation(nomoProgram, "uKernel[0]"),
+                KonoNomoStages.MAX_GAUSSIAN_PAIRS / 2, kernel, 1);
+        }
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+        assertNoGlError("NOMO stage");
+    }
+
+    private void bindTexture(int index, int unit) {
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0 + unit);
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textures[index]);
+    }
+
+    private void drawOverlay(OverlayLayer overlay, int currentOutput, int nextOutput, int width, int height, boolean uploaded) {
         GLES20.glUseProgram(overlayProgram);
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0 + nextOutput);
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0);
@@ -529,6 +686,7 @@ final class KonoGpuProcessor {
         setTextureParameters();
         uploadBitmapTexture(textures[4], overlay.bitmap, 4);
         uniform1i(overlayProgram, "uBase", 2);
+        uniform1f(overlayProgram, "uBaseUploaded", uploaded ? 1 : 0);
         uniform1i(overlayProgram, "uOverlay", 4);
         uniform1f(overlayProgram, "uAlpha", overlay.alpha);
         uniform1f(overlayProgram, "uTiled", overlay.tiled ? 1f : 0f);

@@ -17,8 +17,8 @@ android {
         applicationId "com.konocam.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 93
-        versionName "1.0.6-beta.4"
+        versionCode 114
+        versionName "1.0.6-beta.25"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -96,6 +96,7 @@ dependencies {
         exclude group: "androidx.camera", module: "camera-video"
     }
     implementation "androidx.exifinterface:exifinterface:1.4.2"
+    implementation "com.google.zxing:core:3.5.3" // QR codes for photo sharing
     implementation "androidx.work:work-runtime:2.11.2"
     implementation "androidx.media3:media3-transformer:1.11.1"
     implementation "androidx.media3:media3-effect:1.11.1"

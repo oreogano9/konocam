@@ -1,6 +1,6 @@
 export function createCloudSettings({
   state, elements, getNativeBridge, getNativePlatform, setStatus,
-  isGallerySurfaceVisible, loadCombinedGalleryItems, renderGalleryWhenTransitionSafe,
+  isGallerySurfaceVisible, loadCombinedGalleryItems, refreshGalleryItems = loadCombinedGalleryItems, renderGalleryWhenTransitionSafe,
 }) {
   const {
     cloudSyncEnabledToggle, cloudSyncCameraToggle, cloudSyncBucketInput,
@@ -167,7 +167,7 @@ export function createCloudSettings({
       updateCloudSyncStatus(status);
       const revision = Number(status.galleryRevision ?? 0);
       if (isGallerySurfaceVisible() && revision !== cloudGalleryRevisionSeen && !state.selectedGalleryItem && !state.gallerySelectionMode && !state.captureInProgress && !state.cameraCaptureInProgress && !state.cameraGalleryTransitioning) {
-        state.galleryItems = await loadCombinedGalleryItems();
+        state.galleryItems = await refreshGalleryItems();
         cloudGalleryRevisionSeen = revision;
         renderGalleryWhenTransitionSafe("cloud-shared-refresh");
       }

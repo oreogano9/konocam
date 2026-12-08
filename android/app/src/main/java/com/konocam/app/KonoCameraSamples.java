@@ -49,6 +49,10 @@ final class KonoCameraSamples {
     }
 
     JSObject put(String key, byte[] main, byte[] frame, String sourceHash) throws Exception {
+        return put(key, main, frame, sourceHash, false);
+    }
+
+    JSObject put(String key, byte[] main, byte[] frame, String sourceHash, boolean localOnly) throws Exception {
         key = requireHash(key);
         sourceHash = requireHash(sourceHash);
         requireBytes(main, IMAGE_LIMIT);
@@ -64,7 +68,8 @@ final class KonoCameraSamples {
                 writeContent(blobFile(root, descriptor.getString("frameSHA256")), frame);
             }
             // Queue first: a crash between these commits still leaves the upload retryable.
-            writeAtomic(scoped(root, "pending/" + key + ".json"), descriptor.toString().getBytes(StandardCharsets.UTF_8));
+            if (localOnly) descriptor.put("localOnly", true);
+            else writeAtomic(scoped(root, "pending/" + key + ".json"), descriptor.toString().getBytes(StandardCharsets.UTF_8));
             commitDescriptor(root, descriptor);
             return result(root, descriptor);
         }
@@ -156,6 +161,51 @@ final class KonoCameraSamples {
             throw new IOException("Camera sample path escapes cache");
         }
         return file;
+    }
+
+    /**
+     * Drops chooser samples that are no longer shown: renders of photos outside keepSources, and anything made
+     * before the first prune (the old full-size renders), with their queued uploads. Source photos are kept.
+     * Returns the number of files deleted.
+     */
+    int prune(java.util.Set<String> keepSources, String version) throws Exception {
+        synchronized (LOCK) {
+            // Marker = "<sample version> <time>". A new version makes every older render unused.
+            File marker = scoped(root, "tiny-since");
+            String stored = marker.isFile() ? new String(readBounded(marker, 256), StandardCharsets.UTF_8).trim() : "";
+            String wanted = version == null ? "" : version;
+            if (!stored.startsWith(wanted + " ")) {
+                stored = wanted + " " + System.currentTimeMillis();
+                writeAtomic(marker, stored.getBytes(StandardCharsets.UTF_8));
+            }
+            long since = Long.parseLong(stored.substring(stored.lastIndexOf(' ') + 1));
+            int deleted = 0;
+            java.util.Set<String> liveBlobs = new java.util.HashSet<>();
+            for (String dir : new String[] { "pending", "descriptors" }) {
+                File[] files = scoped(root, dir).listFiles();
+                if (files == null) continue;
+                for (File file : files) {
+                    if (!file.getName().endsWith(".json")) continue;
+                    JSONObject descriptor;
+                    try { descriptor = new JSONObject(new String(readBounded(file, DESCRIPTOR_LIMIT), StandardCharsets.UTF_8)); }
+                    catch (Exception broken) { if (file.delete()) deleted++; continue; }
+                    // An unused sample's queued upload is dropped too: there is no point syncing it.
+                    boolean keep = file.lastModified() >= since && keepSources.contains(descriptor.optString("sourceHash"));
+                    if (!keep) { if (file.delete()) deleted++; continue; }
+                    liveBlobs.add(descriptor.optString("mainSHA256"));
+                    if (descriptor.has("frameSHA256")) liveBlobs.add(descriptor.optString("frameSHA256"));
+                }
+            }
+            File[] blobs = scoped(root, "blobs").listFiles();
+            if (blobs != null) for (File blob : blobs) {
+                String name = blob.getName();
+                String hash = name.endsWith(".img") ? name.substring(0, name.length() - 4) : name;
+                if (!liveBlobs.contains(hash) && blob.delete()) deleted++;
+            }
+            android.util.Log.i("KonoSamples", "prune root=" + root + " since=" + since + " liveBlobs=" + liveBlobs.size()
+                + " blobsSeen=" + (blobs == null ? -1 : blobs.length) + " deleted=" + deleted);
+            return deleted;
+        }
     }
 
     static File blobFile(File root, String hash) throws IOException { return scoped(root, "blobs/" + requireHash(hash) + ".img"); }
