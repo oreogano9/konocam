@@ -1017,7 +1017,10 @@ final class KonoImageProcessor {
                 reachedFrame = true;
                 List<String> framePaths = pathsForEffect(paths(assets, "frame"), effect);
                 if (framePaths.isEmpty() || effectAlpha(effect) <= 0.0001) continue;
-                Bitmap frame = loadAssetBitmap(framePaths.get(artworkSelection(artworkCameraId, effect, framePaths.size(), selections)));
+                // Rainbow's frame follows the color the photo was tinted with (index order = KonoRainbow.OUTPUT).
+                int artIndex = filterId == 26 && rainbowColor >= 0 ? Math.floorMod(rainbowColor, framePaths.size())
+                    : artworkSelection(artworkCameraId, effect, framePaths.size(), selections);
+                Bitmap frame = loadAssetBitmap(framePaths.get(artIndex));
                 if (frame == null) continue;
                 float[] region = parseFrameRegion(effect.optJSONObject("params"));
                 // The artwork's real transparent window can differ from the recipe numbers by a few pixels
@@ -1031,7 +1034,9 @@ final class KonoImageProcessor {
                 if (turnFrame) {region = quarterTurnRegion(region);window = quarterTurnRegion(window);}
                 if (region != null) {
                     Bitmap framedPhoto = framePaths.get(0).contains("Skin46/Common/film-for-photo.")
-                        ? placeIns70Photo(working, region) : placePhotoInsideFrameRegion(working, photoPlacement(region, window));
+                        ? placeIns70Photo(working, region)
+                        : placePhotoInsideFrameRegion(working, photoPlacement(region, window),
+                            turnFrame ? 0 : frame.getWidth(), turnFrame ? 0 : frame.getHeight());
                     if (framedPhoto != working) {
                         if (working != source && !working.isRecycled()) working.recycle();
                         working = framedPhoto;
@@ -1267,8 +1272,17 @@ final class KonoImageProcessor {
         return new KonoGpuProcessor.OverlayLayer(frame, alpha, KonoGpuProcessor.OverlayLayer.NORMAL, false, matrix, !reusableAssetsActive);
     }
 
-    private static Bitmap placePhotoInsideFrameRegion(Bitmap source, float[] region) {
-        Bitmap target = Bitmap.createBitmap(source.getWidth(), source.getHeight(), Bitmap.Config.ARGB_8888);
+    // The print keeps the frame artwork's shape: a landscape shot in a portrait frame (Rainbow, INS 2...) is
+    // cover-cropped into the opening instead of the frame being stretched to the photo. Turning frames pass 0.
+    private static Bitmap placePhotoInsideFrameRegion(Bitmap source, float[] region, int frameWidth, int frameHeight) {
+        int width = source.getWidth(), height = source.getHeight();
+        if (frameWidth > 0 && frameHeight > 0 && (frameWidth > frameHeight) != (width > height) && frameWidth != frameHeight) {
+            int longSide = Math.max(width, height);
+            double aspect = frameWidth / (double)frameHeight;
+            width = aspect >= 1 ? longSide : Math.max(1, (int)Math.round(longSide * aspect));
+            height = aspect >= 1 ? Math.max(1, (int)Math.round(longSide / aspect)) : longSide;
+        }
+        Bitmap target = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
         RectF destination = new RectF(
             region[0] * target.getWidth(),
             region[1] * target.getHeight(),

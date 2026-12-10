@@ -43,6 +43,9 @@ final class KonoNomoStages {
             }
             case "fisheye" -> value > 0 ? new Effect(FISHEYE, Math.min(.99f, value / 10),
                 Math.max(.01f, number(p.get("zoom"), 1)), 0, 0) : null;
+            // NOMO's FISHEYE camera helper: refractiveIndex 0.25, hard circular edge (step0 = 0.50, no blurred rim).
+            // zoom 1.1 cancels fisheyeScale's 1.1 so the mapping equals the original refract() shader.
+            case "nomofisheye" -> new Effect(FISHEYE, .25f, 1.1f, 1, 0);
             case "color" -> color(p, value, colorKey);
             case "highlightsuppress" -> new Effect(HIGHLIGHTS, (value / 10 + 1) / 2);
             case "atmospherichaze" -> value > 0 ? new Effect(HAZE, value / 10) : null;

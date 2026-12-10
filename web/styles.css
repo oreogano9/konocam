@@ -2588,7 +2588,8 @@ body.android-platform .android-cloud-sync-settings {
 .visual-level-guide.is-level .visual-level-guide__center {background:#ff173b;opacity:.6;}
 .visual-level-guide[hidden], body:not(.viewfinder-expanded) .visual-level-guide {display:none;}
 
-body.gallery-return-rotated .mobile-gallery > * {
+body.gallery-return-rotated .mobile-gallery > *,
+body.gallery-entry-rotating .mobile-gallery > * {
   opacity: 0;
 }
 #galleryCount { display:none!important; }
@@ -3054,3 +3055,4 @@ body.quick-video-active #holdDevelopmentButton { opacity: .2; pointer-events: no
   background: transparent; color: inherit; font: inherit; font-size: 14px; letter-spacing: 0.04em;
 }
 .frame-choice__button.is-current { background: #f4efe6; color: #111; border-color: #f4efe6; }
+

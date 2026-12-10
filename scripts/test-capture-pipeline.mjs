@@ -22,7 +22,7 @@ const galleryContext=vm.createContext({
   performance:{now:()=>100},window:{innerHeight:597,setTimeout:fn=>{galleryTimers.push(fn);return galleryTimers.length;}},
   CAMERA_GALLERY_TRANSITION_MS:200,SEAMLESS_GALLERY_SLIDE:false,GALLERY_SNAP:false,setSeamlessGalleryLift(){},cancelSeamlessAnimations(){},setGallerySnapArmed(){},isMobileView:()=>true,
   debugEvent:()=>{},setStatus:()=>{},setNativeCloudSyncMode:()=>{},primeGalleryDuringCapture:()=>{},
-  clearCameraGalleryTransitionTimer:()=>{},setCameraListOpen:()=>{},setFavoriteCameraDrawerOpen:()=>{},
+  clearCameraGalleryTransitionTimer:()=>{},holdGalleryUntilRotated:()=>{},setCameraListOpen:()=>{},setFavoriteCameraDrawerOpen:()=>{},
   setCameraGalleryPeek:()=>{},animateNativePreviewOffsetTo:()=>{},scheduleGalleryWarmAfterTransitionStart:()=>{},
   isPreviewSnapshotFresh:()=>false,showPreviewSnapshot:()=>false,requestPreviewSnapshot:()=>Promise.resolve(false),
   getNativeBridge:()=>null,PREVIEW_SNAPSHOT_WAIT_MS:60,CAMERA_GALLERY_EASE:[0.2,0.8,0.2,1],

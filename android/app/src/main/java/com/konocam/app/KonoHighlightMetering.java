@@ -60,6 +60,27 @@ final class KonoHighlightMetering {
         return highlights ? (bestMean>=160 ? best : -1) : (darkest<=95 ? shadowCell : -1);
     }
 
+    /** Dial position of an exposure mode: +3 … -7, one per 0.7-stop detent. */
+    static int detents(String mode) {
+        return Math.round(bias(mode) / .7f);
+    }
+
+    /**
+     * Compensation index for a dial position on a camera with the given AE step. Every detent gets its own
+     * index (a 1-stop camera would otherwise round +0.7 and +1.4 to the same +1), as evenly as the step allows.
+     */
+    static int detentIndex(String mode, float step) {
+        int n = detents(mode);
+        if (n == 0 || !(step > 0f)) return 0;
+        int even = Math.round(Math.abs(n) * .7f / step);
+        return Integer.signum(n) * Math.max(Math.abs(n), even);
+    }
+
+    /** Stops a dial position asks for, snapped to the camera's real steps (the plain bias when unknown). */
+    static float detentEv(String mode, float step) {
+        return step > 0f ? detentIndex(mode, step) * step : bias(mode);
+    }
+
     static float x(int cell) { return (cell % 6 + 0.5f) / 6f; }
     static float y(int cell) { return (cell / 6 + 0.5f) / 4f; }
 

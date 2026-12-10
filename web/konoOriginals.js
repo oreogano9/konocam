@@ -87,5 +87,6 @@ export const UM_400_RECIPE = {
   gain: 1.03,
 };
 
-export const KONO_ORIGINAL_PROFILES = [NIGHT_BUS, CONTACT_SHEET, UM_400];
+// Contact Sheet removed from the list at the user's request (2026-12-09); the native composer stays unused.
+export const KONO_ORIGINAL_PROFILES = [NIGHT_BUS, UM_400];
 export const KONO_ORIGINAL_RECIPES = {nightbus: NIGHT_BUS_RECIPE, um400: UM_400_RECIPE};

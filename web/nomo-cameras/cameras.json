@@ -1776,7 +1776,7 @@
   },
   {
     "id": 23,
-    "name": "Green Translucent",
+    "name": "2007",
     "filename": "camera-23",
     "group": "NOMO Cameras",
     "specificPath": "assets/23/res/Skin23/Common/specific.json",
@@ -1989,6 +1989,15 @@
         },
         "value": 3.0,
         "raw": "{\"Type\": \"Vignette\", \"Value\": \"+3\"}"
+      },
+      {
+        "type": "Frame",
+        "params": {
+          "v": "10",
+          "region": "2000|130|130|2442|178|524"
+        },
+        "value": 10.0,
+        "raw": "KONO: square photo centered on the opening, at NOMO 1.8.8 output size 2000x2442; frames rebuilt from NOMO output photos (2026-12-09), not original artwork"
       }
     ],
     "defaults": {
@@ -2004,6 +2013,15 @@
         "assets/26/res/Skin26/Filters/dust-010.png",
         "assets/26/res/Skin26/Filters/dust-020.png",
         "assets/26/res/Skin26/Filters/dust-030.png"
+      ],
+      "frame": [
+        "assets/26/kono/rainbow-frame-0.png",
+        "assets/26/kono/rainbow-frame-1.png",
+        "assets/26/kono/rainbow-frame-2.png",
+        "assets/26/kono/rainbow-frame-3.png",
+        "assets/26/kono/rainbow-frame-4.png",
+        "assets/26/kono/rainbow-frame-5.png",
+        "assets/26/kono/rainbow-frame-6.png"
       ]
     }
   },
@@ -3959,7 +3977,7 @@
   },
   {
     "id": 53,
-    "name": "Pink Translucent",
+    "name": "Wide 17",
     "filename": "camera-53",
     "group": "NOMO Cameras",
     "specificPath": "assets/53/res/Skin53/Common/specific.json",

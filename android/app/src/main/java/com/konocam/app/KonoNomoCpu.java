@@ -64,7 +64,7 @@ final class KonoNomoCpu {
         Pixels source = new Pixels(bitmap);
         float a = effect.a(), b = effect.b();
         float longer = Math.max(source.width, source.height), shorter = Math.min(source.width, source.height);
-        Pixels rim = effect.kind() == FISHEYE ? blur(bitmap, 12 * b / 2) : null;
+        Pixels rim = effect.kind() == FISHEYE && effect.c() <= 0 ? blur(bitmap, 12 * b / 2) : null;
         write(bitmap, (pixel, x, y) -> {
             float dx = x - .5f, dy = y - .5f;
             return switch (effect.kind()) {
@@ -74,7 +74,7 @@ final class KonoNomoCpu {
                     yield source.sample(.5f + dx * scale, .5f + dy * scale);
                 }
                 case MIXTURE_ZOOM -> source.sample(.5f + dx / a, .5f + dy / a);
-                case FISHEYE -> fisheye(source, rim, dx * source.width / shorter, dy * source.height / shorter, a, b);
+                case FISHEYE -> fisheye(source, rim, dx * source.width / shorter, dy * source.height / shorter, a, b, effect.c() > 0);
                 case BOKEH -> bokeh(source, pixel, x, y, dx, dy, longer, shorter);
                 case ANAMORPHIC -> {
                     float r = red(pixel), g = green(pixel), blue = blue(pixel);
@@ -110,14 +110,14 @@ final class KonoNomoCpu {
         return pack(0xff000000, r * weight, g * weight, b * weight);
     }
 
-    private static int fisheye(Pixels source, Pixels blur, float x, float y, float eta, float zoom) {
+    private static int fisheye(Pixels source, Pixels blur, float x, float y, float eta, float zoom, boolean hardEdge) {
         float radius = (float)Math.sqrt(x * x + y * y);
         if (radius >= .5f) return 0xff000000;
         float scale = fisheyeScale(radius, eta, zoom);
         x *= scale;
         y *= scale;
         int base = source.sample(.5f + x, .5f + y);
-        if (radius <= .48f) return base;
+        if (hardEdge || radius <= .48f) return base;
         float r = 0, g = 0, b = 0;
         for (int i = 0; i < 8; i++) {
             int color = blur.sample(.5f + x, .5f + y);

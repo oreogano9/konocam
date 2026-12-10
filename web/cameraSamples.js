@@ -1,6 +1,6 @@
 import {cameraRenderOrder} from './cameraBrowser.js';
 
-export const SAMPLE_VERSION = 'camera-samples-v5-nomo-stages';
+export const SAMPLE_VERSION = 'camera-samples-v7-fisheye';
 // Chooser cards are ~220 px wide: render tiny so samples cost little time, battery and storage.
 const SAMPLE_MAX_SIDE = 320;
 export const ratingKey = id => `kono-camera-rating:${id}`;
@@ -103,12 +103,35 @@ export function createCameraSamples({storage, cameras, recipe, bridge, toUrl, sa
   let running = false;
   let revision = 0;
   const carouselCache = new Map(), shown = new Map();
+  // Persistent (photo, style) -> rendered file index, so developed samples show at once after a restart.
+  // Entries leave only when their photo leaves the 5-photo rotation; a changed recipe replaces an entry
+  // in place (the old sample stays on screen until the new one is ready).
+  const INDEX_KEY = 'kono-camera-carousel-index', ROTATION_KEY = 'kono-camera-carousel-hashes';
+  let index = {};
+  try { const value = JSON.parse(storage.getItem(INDEX_KEY) || '{}'); if (value && typeof value === 'object') index = value; } catch { /* Rebuilt by rendering. */ }
+  let indexTimer = 0, prunedFor = '';
+  const saveIndex = () => { clearTimeout(indexTimer); indexTimer = setTimeout(() => { try { storage.setItem(INDEX_KEY, JSON.stringify(index)); } catch { /* Files stay; only instant display is lost. */ } }, 400); };
+  const roundFor = hash => {
+    let round = carouselCache.get(hash);
+    if (!round) {
+      round = new Map();
+      for (const [id, entry] of Object.entries(index[hash] || {})) {
+        if (/^[a-f0-9]{64}$/.test(entry?.key) && entry.fileUrl) round.set(id, {key:entry.key, url:toUrl(entry.fileUrl),
+          frameUrl:entry.frameFileUrl ? toUrl(entry.frameFileUrl) : null, checked:false});
+      }
+      carouselCache.set(hash, round);
+    }
+    return round;
+  };
   let favorites = [], favoritesExpires = 0, phase = 0, advanceAt = 0, preloadPending = false;
   let favoritesReady = !bridge()?.listFavoriteCameraSampleSources;
   const canRun = () => active && !document.hidden && safe();
   let lastWorkState;
-  const currentRound = () => carouselCache.get(favorites[phase]?.sourceHash);
-  const get = id => (favoritesReady ? (favorites.length ? currentRound()?.get(id) : cache.get(id)) : null) || {pending:true};
+  const currentRound = () => favorites[phase] ? roundFor(favorites[phase].sourceHash) : undefined;
+  let lastRotation = [];
+  try { lastRotation = JSON.parse(storage.getItem(ROTATION_KEY) || '[]').filter(hash=>/^[a-f0-9]{64}$/.test(hash)); } catch { /* Shown after the gallery answers. */ }
+  const get = id => (favoritesReady ? (favorites.length ? currentRound()?.get(id) : cache.get(id))
+    : lastRotation.length ? roundFor(lastRotation[0]).get(id) : null) || {pending:true};
   function showCard(id,fade=false) {
     const sample=get(id);
     const key=sample.key || (sample.error ? 'error' : 'pending');
@@ -151,11 +174,13 @@ export function createCameraSamples({storage, cameras, recipe, bridge, toUrl, sa
     }
     favorites = next;
     phase = 0;
-    // Samples of photos that left the carousel (and old full-size renders) are deleted, not kept forever.
-    if (next.length && bridge()?.pruneCameraSamples) {
-      bridge().pruneCameraSamples({keepSources:next.map(photo=>photo.sourceHash),version:SAMPLE_VERSION})
-        .then(result=>report(`Pruned ${result?.deleted ?? 0} unused sample files`)).catch(()=>{});
+    if (next.length) {
+      let dropped = false;
+      for (const hash of Object.keys(index)) if (!next.some(photo=>photo.sourceHash===hash)) { delete index[hash]; dropped = true; }
+      if (dropped) saveIndex();
     }
+    prunedFor = '';
+    try { storage.setItem(ROTATION_KEY, JSON.stringify(next.map(photo=>photo.sourceHash))); } catch { /* Optional. */ }
     advanceAt = 0;
     for(const key of carouselCache.keys())if(!favorites.some(photo=>photo.sourceHash===key))carouselCache.delete(key);
     if(carouselOpen())showCurrent();
@@ -173,14 +198,14 @@ export function createCameraSamples({storage, cameras, recipe, bridge, toUrl, sa
     }
     return {sourceHash:defaultHash};
   };
-  const config = async (camera, src) => {
+  const config = async (camera, src, known = null) => {
     const {sourceHash,sourceSize} = src;
     if (!sourceHash) return null;
     const metadata = await recipe(camera, sourceSize ?? null, {includeLut:false});
     const signature = await hashSample(JSON.stringify({version:SAMPLE_VERSION, sourceHash,
       camera:camera.filename, lut:camera.lutPath ?? camera.recipe ?? camera.filename, metadata}));
-    const existing = src.sourceSize ? null : saved.get(camera.filename);
-    if (existing?.signature === signature) return {...src,key:existing.key,signature};
+    const existing = src.sourceSize ? known : saved.get(camera.filename);
+    if (existing?.signature === signature) return {...src,key:existing.key,signature,cheap:true};
     const payload = await recipe(camera, sourceSize ?? null);
     const key = await hashSample(JSON.stringify({version:SAMPLE_VERSION,sourceHash,camera:camera.filename,payload}));
     return {...src,key,signature,...payload};
@@ -252,26 +277,30 @@ export function createCameraSamples({storage, cameras, recipe, bridge, toUrl, sa
   }
 
   async function developRound(photo, target, token, needOpen=true) {
-    if(!carouselCache.has(photo.sourceHash))carouselCache.set(photo.sourceHash,new Map());
-    const round=carouselCache.get(photo.sourceHash);
+    const round=roundFor(photo.sourceHash);
     for(const camera of target) {
       if(!canRun() || token!==revision || (needOpen && !carouselOpen()))return;
       const id=camera.filename, failureKey=`${photo.sourceHash}:${id}`;
-      if(round.has(id) || (failures.get(failureKey)||0)>Date.now())continue;
+      if(round.get(id)?.checked || (failures.get(failureKey)||0)>Date.now())continue;
       try {
-        const job=await config(camera,photo);
+        let job=await config(camera,photo,index[photo.sourceHash]?.[id]);
         if(!canRun() || token!==revision || (needOpen && !carouselOpen()))return;
         let result=await bridge().getCameraSample({key:job.key});
         if(!result.fileUrl) {
-          const {favoriteSourceBlob,...payload}=job;
+          // Indexed but the file is gone: build the full recipe again under the same key.
+          if(job.cheap)job={...job,...await recipe(camera,photo.sourceSize ?? null),key:job.key};
+          const {favoriteSourceBlob,cheap,...payload}=job;
           if(favoriteSourceBlob)payload.favoriteSourceDataUrl=await blobDataUrl(favoriteSourceBlob);
           if(!canRun() || token!==revision || (needOpen && !carouselOpen()))return;
           result=await bridge().renderCameraSample(payload);
         }
         if(token!==revision || (needOpen && !carouselOpen()))return;
         if(!result.fileUrl)throw new Error('Sample file missing');
-        round.set(id,{key:job.key,url:toUrl(result.fileUrl),frameUrl:result.frameFileUrl ? toUrl(result.frameFileUrl) : null});
-        if(photo===favorites[phase])showCard(id);
+        const before=round.get(id);
+        round.set(id,{key:job.key,url:toUrl(result.fileUrl),frameUrl:result.frameFileUrl ? toUrl(result.frameFileUrl) : null,checked:true});
+        (index[photo.sourceHash] ??= {})[id]={key:job.key,signature:job.signature,fileUrl:result.fileUrl,frameFileUrl:result.frameFileUrl || null};
+        saveIndex();
+        if(photo===favorites[phase] && (before?.key!==job.key || before?.url!==toUrl(result.fileUrl)))showCard(id);
       } catch(error) {
         failures.set(failureKey,Date.now()+30000);
         report(`Favorite preview failed for ${id}: ${error?.message || 'unknown error'}`);
@@ -285,11 +314,19 @@ export function createCameraSamples({storage, cameras, recipe, bridge, toUrl, sa
     const list=cameraRenderOrder(cameras(),order(),visible());
     for(let offset=0;offset<favorites.length;offset++) {
       const photo=favorites[(phase+offset)%favorites.length];
-      const round=carouselCache.get(photo.sourceHash);
-      const camera=list.find(camera=>!round?.has(camera.filename) && !((failures.get(`${photo.sourceHash}:${camera.filename}`)||0)>Date.now()));
+      const round=roundFor(photo.sourceHash);
+      const camera=list.find(camera=>!round.get(camera.filename)?.checked && !((failures.get(`${photo.sourceHash}:${camera.filename}`)||0)>Date.now()));
       if(!camera)continue;
       await developRound(photo,[camera],token,false);
       return true;
+    }
+    // Every style is checked for all 5 photos: delete files no index entry uses (old recipes, photos out of rotation).
+    const rotation=favorites.map(photo=>photo.sourceHash).join();
+    if(favorites.length && prunedFor!==rotation && bridge()?.pruneCameraSamples) {
+      prunedFor=rotation;
+      const keepKeys=favorites.flatMap(photo=>Object.values(index[photo.sourceHash] || {}).map(entry=>entry.key));
+      bridge().pruneCameraSamples({keepSources:favorites.map(photo=>photo.sourceHash),keepKeys})
+        .then(result=>report(`Pruned ${result?.deleted ?? 0} unused sample files`)).catch(()=>{});
     }
     return false;
   }
@@ -315,7 +352,7 @@ export function createCameraSamples({storage, cameras, recipe, bridge, toUrl, sa
     const next=(phase+1)%favorites.length;
     await developRound(favorites[next],target(),token);
     if(!canRun() || token!==revision || !carouselOpen() || Date.now()<advanceAt)return;
-    const round=carouselCache.get(favorites[next].sourceHash);
+    const round=roundFor(favorites[next].sourceHash);
     const ids=onScreen();
     if(!ids.length || !ids.every(id=>round?.has(id)))return;
     await Promise.all(ids.map(async id=>{
@@ -382,7 +419,8 @@ export function createCameraSamples({storage, cameras, recipe, bridge, toUrl, sa
       bridge()?.setCameraSampleActivity?.({active:value}).catch(()=>{});
       if(active)timer=setTimeout(step,200);
     },
-    invalidate() { revision++; failures.clear(); carouselCache.clear(); advanceAt=0;if(active) timer=setTimeout(step,200); },
+    // Recheck everything, but keep showing the indexed samples until each one is confirmed or replaced.
+    invalidate() { revision++; failures.clear(); for(const round of carouselCache.values())for(const entry of round.values())entry.checked=false; advanceAt=0;if(active) timer=setTimeout(step,200); },
     refreshFavorites() { favoritesExpires=0;revision++;advanceAt=0;if(active) timer=setTimeout(step,200); },
     async assign(camera,blob) {
       const stored = await bridge().storeCameraSampleSource({dataUrl:await blobDataUrl(blob)});

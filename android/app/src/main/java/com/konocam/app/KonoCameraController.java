@@ -235,6 +235,7 @@ final class KonoCameraController {
     private float manualExtraEv;
     private float manualTargetLuma = -1f;
     private boolean manualExposurePending;
+    private volatile long manualPendingSince;
     private volatile long lastFocusLogAt;
     private final CameraCaptureSession.CaptureCallback exposureResultCallback = new CameraCaptureSession.CaptureCallback() {
         @Override
@@ -256,10 +257,10 @@ final class KonoCameraController {
             Integer aeState = result.get(CaptureResult.CONTROL_AE_STATE);
             boolean settled = aeState == null || aeState == CaptureResult.CONTROL_AE_STATE_CONVERGED
                 || aeState == CaptureResult.CONTROL_AE_STATE_LOCKED || aeState == CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED;
-            if (!settled || compensation == null) return;
-            Float aperture = result.get(CaptureResult.LENS_APERTURE);
-            if (aperture != null && aperture > 0) lastAperture = aperture;
+            if (compensation == null) return;
             boolean matches = buffer != null || compensation == expectedCompensationIndex;
+            // Checked before waiting for AE to settle: a camera hunting forever never settled, so a dropped
+            // request was never re-sent and the dial looked stuck.
             if (!matches && expectedCompensationIndex != Integer.MIN_VALUE && nowMs - lastCompensationRepairAt > 700) {
                 // CameraX drops a compensation request sent while the camera is still opening (after any rebind),
                 // so the camera can sit at another value than we asked for. Waiting for a match froze the whole
@@ -272,6 +273,18 @@ final class KonoCameraController {
                         camera.getCameraControl().setExposureCompensationIndex(wanted);
                 });
             }
+            if (!settled) {
+                // A manual-shutter takeover waits for a settled frame; if AE keeps hunting, start from the
+                // latest frame at the right compensation after 1.5 s instead of waiting forever.
+                if (matches && manualExposurePending && nowMs - manualPendingSince > 1500) {
+                    settledExposureNs = time;
+                    settledIso = iso;
+                    activity.runOnUiThread(KonoCameraController.this::syncManualExposure);
+                }
+                return;
+            }
+            Float aperture = result.get(CaptureResult.LENS_APERTURE);
+            if (aperture != null && aperture > 0) lastAperture = aperture;
             if (matches) {
                 settledExposureNs = time;
                 settledIso = iso;
@@ -324,9 +337,10 @@ final class KonoCameraController {
         float target = sceneKeyFor(sceneEv100Smoothed);
         float next = sceneKeyEv + Math.max(-0.1f, Math.min(0.1f, target - sceneKeyEv));
         if (Math.abs(next - sceneKeyEv) < 0.005f) return;
-        int before = step > 0 ? Math.round((KonoHighlightMetering.bias(exposurePriority) + sceneKeyEv) / (float) step) : 0;
+        float dial = KonoHighlightMetering.detentEv(exposurePriority, (float) step);
+        int before = step > 0 ? Math.round((dial + sceneKeyEv) / (float) step) : 0;
         sceneKeyEv = next;
-        int after = step > 0 ? Math.round((KonoHighlightMetering.bias(exposurePriority) + next) / (float) step) : 0;
+        int after = step > 0 ? Math.round((dial + next) / (float) step) : 0;
         if (nowMs - lastSceneLogAt > 2000) {
             lastSceneLogAt = nowMs;
             android.util.Log.d("KonoExposure", String.format(java.util.Locale.ROOT,
@@ -338,7 +352,7 @@ final class KonoCameraController {
 
     /** The stops we ask the camera for: the exposure-priority mode plus the scene key. */
     private float wantedExposureEv() {
-        return KonoHighlightMetering.bias(exposurePriority) + sceneKeyEv;
+        return KonoHighlightMetering.detentEv(exposurePriority, (float) compensationStep()) + sceneKeyEv;
     }
 
     private final Object analysisFrameLock = new Object();
@@ -614,7 +628,9 @@ final class KonoCameraController {
         if (camera == null) return 0f;
         var exposure = camera.getCameraInfo().getExposureState();
         float step = exposure.getExposureCompensationStep().floatValue();
-        float wanted = wantedExposureEv();
+        // The dial alone decides the shortfall: the scene key only moves the camera's own compensation, so it
+        // never engages or retunes the manual shutter (it and the brightness hold used to fight at -4…-7).
+        float wanted = KonoHighlightMetering.detentEv(exposurePriority, step);
         if (!exposure.isExposureCompensationSupported() || step <= 0f) return Math.min(0f, wanted);
         int applied = exposure.getExposureCompensationRange().clamp(Math.round(wanted / step));
         return Math.min(0f, wanted - applied * step);
@@ -792,6 +808,7 @@ final class KonoCameraController {
             long time = settledExposureNs;
             int iso = settledIso;
             if (time <= 0 || iso <= 0) {
+                if (!manualExposurePending) manualPendingSince = SystemClock.elapsedRealtime();
                 manualExposurePending = true; // the next metered frame finishes the takeover
                 return;
             }
@@ -940,43 +957,10 @@ final class KonoCameraController {
                         trackManualExposure();
                     }
                 }
-            } else if (!meteringPaused() && !customFocusLocked && activeVideoRecording == null
-                    && texture != null && texture.isAvailable()
-                    && previewView.getPreviewStreamState().getValue() == PreviewView.StreamState.STREAMING) {
-                if (meteringBitmap == null) meteringBitmap = Bitmap.createBitmap(
-                    KonoHighlightMetering.WIDTH, KonoHighlightMetering.HEIGHT, Bitmap.Config.ARGB_8888);
-                if (texture.getBitmap(meteringBitmap) != null) {
-                    meteringBitmap.getPixels(meteringPixels, 0, KonoHighlightMetering.WIDTH, 0, 0,
-                        KonoHighlightMetering.WIDTH, KonoHighlightMetering.HEIGHT);
-                    int cell = KonoHighlightMetering.priorityCell(meteringPixels, highlightPriority, lastMeteringCell);
-                    // Debounce: switch only after the same new choice on 3 ticks in a row (~1 s). Every switch
-                    // restarts the camera's AE search, so flip-flopping reads as exposure pumping.
-                    if (cell == lastMeteringCell) { meteringCandidate = Integer.MIN_VALUE; meteringCandidateTicks = 0; }
-                    else if (cell != meteringCandidate) { meteringCandidate = cell; meteringCandidateTicks = 1; }
-                    else meteringCandidateTicks++;
-                    boolean first = lastMeteringCell == -2;
-                    if (cell != lastMeteringCell && (first || meteringCandidateTicks >= 3)) {
-                        meteringCandidate = Integer.MIN_VALUE;
-                        meteringCandidateTicks = 0;
-                        if (cell < 0) {
-                            // No clear highlight/shadow: give exposure back to the camera's whole-frame meter
-                            // (the bias still applies) instead of pinning it to a small centre spot.
-                            camera.getCameraControl().cancelFocusAndMetering();
-                            lastMeteringCell = cell;
-                        } else {
-                            MeteringPoint point = previewView.getMeteringPointFactory().createPoint(
-                                KonoHighlightMetering.x(cell) * previewView.getWidth(),
-                                KonoHighlightMetering.y(cell) * previewView.getHeight(), 0.4f);
-                            FocusMeteringAction action = new FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AE)
-                                .disableAutoCancel().build();
-                            if (camera.getCameraInfo().isFocusMeteringSupported(action)) {
-                                camera.getCameraControl().startFocusAndMetering(action);
-                                lastMeteringCell = cell;
-                            }
-                        }
-                    }
-                }
             }
+            // No preview spot metering any more: pointing AE at the brightest/darkest patch it was itself
+            // brightening or darkening made the frame pump between spot and whole-frame metering, and made
+            // the first dial step (0.7 stops plus a new meter) far larger than the next ones.
         } catch (RuntimeException ignored) {
             // Some devices cannot read back the preview; retain the protective EV bias.
         } finally {

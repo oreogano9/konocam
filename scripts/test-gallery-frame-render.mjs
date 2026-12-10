@@ -10,7 +10,7 @@ const context=vm.createContext({console,defaults:{intensity:100},state:{},
   getNativeBridge:()=>({async processPhotoStack(payload){calls.push(payload);return {dataUrl:'jpeg',transparentDataUrl:'png',editRecipe:{nativeStack:payload}};}}),
   isNativeFinalStackSaveEligible:()=>true,ensureLutBytes:async()=>new Uint8Array([1]),
   decodeBlobToImage:async()=>({naturalWidth:4000,naturalHeight:3000}),getCameraSaveMaxSide:()=>4032,
-  getFilterOutputSize:()=>({width:4000,height:3000}),bytesToBase64:()=> 'lut',blobToDataUrl:async()=> 'original',
+  getFilterOutputSize:()=>({width:4000,height:3000}),galleryShotAspect:()=>null,shotAspectOutputSize:(f,size)=>size,bytesToBase64:()=> 'lut',blobToDataUrl:async()=> 'original',
   makeNativeStackFilterPayload:(input,lab,softness,percent,dark,frameId)=>({...input,universalOverlay:frameId,lab,softness,percent,dark}),
   dataUrlToBlob:async value=>value,
 });

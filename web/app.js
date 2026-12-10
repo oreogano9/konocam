@@ -1643,6 +1643,17 @@ function warmCaptureAssets(filename, reason = "background") {
   });
 }
 
+// KONO overrides of NOMO stages, at the user's request (2026-12-09): no date stamps on any camera,
+// no fisheye on INS A, no barrel distortion on 2.35.
+const UNWANTED_STAGES = {'*': ['date'], 'camera-42': ['fisheye'], 'camera-45': ['barrel']};
+// Stages recovered from NOMO helpers that the bundled recipes don't list (2026-12-09).
+const ADDED_STAGES = {'camera-5': [{type: 'NomoFisheye', value: 10}]};
+function withoutUnwantedStages(camera) {
+  const drop = new Set([...UNWANTED_STAGES['*'], ...(UNWANTED_STAGES[camera.filename] ?? [])]);
+  const filters = (camera.filters ?? []).filter(effect => !drop.has(String(effect.type).toLowerCase()));
+  return [...(ADDED_STAGES[camera.filename] ?? []), ...filters];
+}
+
 async function loadFilterCatalog() {
   const allFilters = (await fetchJson(CAMERA_CATALOG_PATH)).map((camera) => ({
     ...camera,
@@ -1655,6 +1666,7 @@ async function loadFilterCatalog() {
 
   // The three FUNSAVER styles were removed from the catalog at the user's request (2026-12-08).
   allFilters.push(...structuredClone(KONO_ORIGINAL_PROFILES));
+  for (const camera of allFilters) camera.filters = withoutUnwantedStages(camera);
   // Minilux GR (double-exposure camera) removed from the catalog at the user's request (2026-12-03).
 
   for (const filter of allFilters) {
@@ -2103,6 +2115,7 @@ function isGalleryLandscapeLayout() {
 }
 
 function refreshGalleryCardLayout() {
+  galleryRowSpanMetrics = null; // the grid just changed size: measure it fresh, once
   const landscape = isGalleryLandscapeLayout();
   if (state.galleryLayoutLandscape !== landscape) {
     state.galleryLayoutLandscape = landscape;
@@ -5233,7 +5246,8 @@ function getStillAspectChoice(filename) {
 }
 
 function getStillPhotoSize(filename, maxSide) {
-  const aspect = getStillAspectChoice(filename)?.[1];
+  // A frame lock shapes the live view to the frame's opening; the saved file is still the whole frame canvas.
+  const aspect = frameAspectLock(filename) ? null : getStillAspectChoice(filename)?.[1];
   if (!aspect) return getFilterOutputSize(filename, getStillCaptureWidth(), MOBILE_CAPTURE_HEIGHT, maxSide);
   const height = maxSide > MOBILE_SAVE_MAX_SIDE ? maxSide : Math.min(maxSide, MOBILE_CAPTURE_HEIGHT);
   return {width:Math.max(1,Math.round(height/aspect)),height};
@@ -7472,7 +7486,8 @@ function isGallerySurfaceVisible() {
 }
 
 function isGalleryRenderBlockedByTransition() {
-  return state.cameraGalleryTransitioning || document.body.classList.contains("gallery-camera-returning");
+  return state.cameraGalleryTransitioning || document.body.classList.contains("gallery-camera-returning")
+    || document.body.classList.contains("gallery-entry-rotating");
 }
 
 function requestGalleryRender(reason = "gallery-update", options = {}) {
@@ -8301,7 +8316,11 @@ function applyGalleryCardAspectRatio(card, item) {
   card.style.setProperty("--gallery-item-row-span", String(getGalleryItemRowSpan(item, aspect)));
 }
 
-function getGalleryItemRowSpan(item, aspect = getGalleryItemAspectRatio(item)) {
+let galleryRowSpanMetrics = null;
+// Grid width, padding and gap read once per frame: reading them per card, right after the previous card's
+// style write, forced a full layout for every card (about a second for a big gallery after rotating).
+function getGalleryRowSpanMetrics() {
+  if (galleryRowSpanMetrics) return galleryRowSpanMetrics;
   const columns = getGalleryGridColumnCount();
   const styles = window.getComputedStyle(galleryGrid);
   const measuredWidth = galleryGrid.clientWidth
@@ -8313,6 +8332,13 @@ function getGalleryItemRowSpan(item, aspect = getGalleryItemAspectRatio(item)) {
   const paddingX = (Number.parseFloat(styles.paddingLeft) || 0) + (Number.parseFloat(styles.paddingRight) || 0);
   const gap = getGalleryGridGapPx();
   const itemWidth = Math.max(1, (viewportWidth - paddingX - gap * Math.max(0, columns - 1)) / columns);
+  galleryRowSpanMetrics = {gap, itemWidth};
+  window.requestAnimationFrame(() => { galleryRowSpanMetrics = null; });
+  return galleryRowSpanMetrics;
+}
+
+function getGalleryItemRowSpan(item, aspect = getGalleryItemAspectRatio(item)) {
+  const {gap, itemWidth} = getGalleryRowSpanMetrics();
   const safeAspect = Math.max(0.35, Math.min(2.4, Number(aspect) || GALLERY_THUMBNAIL_ASPECT_RATIO));
   const targetHeight = itemWidth / safeAspect;
   return Math.max(1, Math.ceil((targetHeight + gap) / (GALLERY_GRID_ROW_HEIGHT + gap)));
@@ -9365,6 +9391,23 @@ function enqueueGalleryPresetDraftRender(renderToken, job) {
   return run;
 }
 
+// Long/short ratio the photo was shot at (4:3, 16:9, 1:1, a frame's opening...). Photos developed by this
+// build store it in their edit recipe; older unframed ones keep the shape they were developed at.
+function galleryShotAspect(item) {
+  const stored = Number(item?.editRecipe?.shotAspect);
+  if (stored > 0) return stored;
+  const width = Number(item?.width), height = Number(item?.height), filename = item?.filterFilename;
+  if (!(width > 0 && height > 0) || !filename || filename === "camera-25" || filename === "camera-46" || isFramedCamera(filename)) return null;
+  return Math.max(width, height) / Math.min(width, height);
+}
+
+// Re-edits into an unframed style keep the shot's aspect; framed and fixed-shape styles keep their own.
+function shotAspectOutputSize(filename, size, aspect, sourceWidth, sourceHeight) {
+  if (!(aspect > 0) || filename === "camera-25" || filename === "camera-46" || isFramedCamera(filename)) return size;
+  const long = Math.max(size.width, size.height), short = Math.max(1, Math.round(long / aspect));
+  return sourceWidth >= sourceHeight ? {width: long, height: short} : {width: short, height: long};
+}
+
 async function processGalleryPresetDraftWithNativeStack(job) {
   const nativeBridge = getNativeBridge();
   if (
@@ -9392,7 +9435,10 @@ async function processGalleryPresetDraftWithNativeStack(job) {
       width:result.width,height:result.height,filterFilename:job.filename,cameraName:job.cameraName,editRecipe:result.editRecipe ?? null};
   }
   const image = await decodeBlobToImage(job.originalBlob);
-  const outputSize = getFilterOutputSize(job.filename, image.naturalWidth, image.naturalHeight, getCameraSaveMaxSide());
+  const shotAspect = galleryShotAspect(job.item);
+  const outputSize = shotAspectOutputSize(job.filename,
+    getFilterOutputSize(job.filename, image.naturalWidth, image.naturalHeight, getCameraSaveMaxSide()),
+    shotAspect, image.naturalWidth, image.naturalHeight);
   const isBnWFamily = job.filter?.groupFilename === "BNW";
   const stock=job.stockFrames?await cameraSampleRecipe(job.filter,null,{focusSoftnessEnabled:job.focusSoftnessEnabled,focusSoftnessPercent:job.focusSoftnessPercent,darkGrainEnabled:job.darkGrainEnabled}):null;
   const frameFilter=job.frameId===undefined?null:makeNativeStackFilterPayload(
@@ -9411,6 +9457,7 @@ async function processGalleryPresetDraftWithNativeStack(job) {
     filter: frameFilter || (stock ? stock.frameFilter||stock.payload.filter : makeNativeStackFilterPayload(job.filter, job.singleUseLabEnabled, job.focusSoftnessEnabled, job.focusSoftnessPercent, job.darkGrainEnabled)),
     previewFrameGeometry:Boolean(job.stockFrames || frameFilter),
     maxSide:getCameraSaveMaxSide(),
+    shotAspect,
     effects: job.effects,
     overlaySelections: stock ? stock.payload.overlaySelections : job.overlaySelections,
     ...(job.filter.doubleExposureRecipe ? {doubleExposureRecipe:await miniluxGrSecondRecipe(outputSize,job.overlaySelections,job.focusSoftnessEnabled,job.focusSoftnessPercent,job.darkGrainEnabled)} : {}),
@@ -9635,14 +9682,18 @@ function getCameraStackSizingImage(filename) {
     return null;
   }
 
+  const frameEffect = (filter.filters ?? []).find((effect) => String(effect.type ?? "").toLowerCase() === "frame" && effect.params?.region);
   const overlays = state.currentCameraOverlayImages;
+  if (frameEffect && overlays?.frame?.length) {
+    return pickOverlayImage(overlays.frame, stableOverlayIndex(frameEffect.raw, overlays.frame.length));
+  }
+  // Frame artwork not loaded (Rainbow skips the web overlay load): the recipe region carries the canvas size.
+  const region = String(frameEffect?.params?.region ?? "").split("|").map(Number);
+  if (frameEffect && filter.overlayAssets?.frame?.length && region.length === 6 && region[0] > 0 && region[3] > 0) {
+    return {naturalWidth: region[0], naturalHeight: region[3]};
+  }
   if (!overlays) {
     return null;
-  }
-
-  const frameEffect = (filter.filters ?? []).find((effect) => String(effect.type ?? "").toLowerCase() === "frame" && effect.params?.region);
-  if (frameEffect && overlays.frame?.length) {
-    return pickOverlayImage(overlays.frame, stableOverlayIndex(frameEffect.raw, overlays.frame.length));
   }
 
   const fillBlendEffect = (filter.filters ?? []).find((effect) => {
@@ -11068,6 +11119,44 @@ function scheduleGalleryWarmAfterTransitionStart(reason, transitionToken) {
   });
 }
 
+// Sideways entry: the gallery slides in while the app is still portrait-sized and Android turns the screen
+// ~0.2-1 s later. Hide its contents (and hold its render) until the turn has landed.
+function holdGalleryUntilRotated() {
+  const angle = state.galleryEntryCameraAngle ?? cameraPageAngle;
+  if (!state.galleryRotationEnabled || (angle !== 90 && angle !== 270) || window.innerWidth > window.innerHeight) return;
+  const token = state.galleryEntryRotationToken = (state.galleryEntryRotationToken || 0) + 1;
+  document.body.classList.add("gallery-entry-rotating");
+  const startedAt = performance.now();
+  let stableSince = 0;
+  const release = () => {
+    if (token !== state.galleryEntryRotationToken) return;
+    window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
+      if (token !== state.galleryEntryRotationToken) return;
+      document.body.classList.remove("gallery-entry-rotating");
+      refreshGalleryCardLayout();
+      if (state.galleryDirty || !state.galleryRenderedCount) renderGalleryWhenTransitionSafe("gallery-entry-rotated");
+      debugEvent("camera-gallery-transition:rotated", {ms: Math.round(performance.now() - startedAt)});
+    }));
+  };
+  const check = () => {
+    if (token !== state.galleryEntryRotationToken) return;
+    const now = performance.now();
+    if (window.innerWidth > window.innerHeight) {
+      if (!stableSince) stableSince = now;
+      if (now - stableSince >= 60) { release(); return; }
+    } else stableSince = 0;
+    // Android never turned (rotation off, sensor quiet...): show the gallery as it is rather than hiding it.
+    if (now - startedAt >= 1500) { release(); return; }
+    window.setTimeout(check, 25);
+  };
+  window.setTimeout(check, 25);
+}
+
+function cancelGalleryEntryRotationHold() {
+  state.galleryEntryRotationToken = (state.galleryEntryRotationToken || 0) + 1;
+  document.body.classList.remove("gallery-entry-rotating");
+}
+
 function openGalleryFromCamera(options = {}) {
   if(!state.cameraGalleryDeferred && !state.cameraGalleryTransitioning)state.galleryEntryCameraAngle=cameraPageAngle;
   mobileGallery.querySelector(".mobile-gallery__header").style.transform = "";
@@ -11121,6 +11210,7 @@ function openGalleryFromCamera(options = {}) {
 
   clearCameraGalleryTransitionTimer();
   state.cameraGalleryTransitioning = true;
+  holdGalleryUntilRotated();
   setCameraListOpen(false);
   setFavoriteCameraDrawerOpen(false);
   setCameraGalleryPeek(true);
@@ -11649,6 +11739,7 @@ function finishGalleryCameraReturn(token, reason = "gallery-camera-open", starte
   state.gallerySwipe.prewarmToken = 0;
   document.body.classList.remove("gallery-camera-returning");
   document.body.classList.remove("gallery-return-rotated");
+  cancelGalleryEntryRotationHold();
   document.body.classList.remove("gallery-snap-return", "wake-still");
   if (SEAMLESS_GALLERY_SLIDE) {
     workspace.style.transition = ""; workspace.style.transform = "";

@@ -168,17 +168,11 @@ final class KonoCameraSamples {
      * before the first prune (the old full-size renders), with their queued uploads. Source photos are kept.
      * Returns the number of files deleted.
      */
-    int prune(java.util.Set<String> keepSources, String version) throws Exception {
+    // Keeps a sample only while its photo is in the rotation and the web index still points at it
+    // (keepKeys). Files written in the last 2 minutes are kept too, in case a render finished mid-call.
+    int prune(java.util.Set<String> keepSources, java.util.Set<String> keepKeys) throws Exception {
         synchronized (LOCK) {
-            // Marker = "<sample version> <time>". A new version makes every older render unused.
-            File marker = scoped(root, "tiny-since");
-            String stored = marker.isFile() ? new String(readBounded(marker, 256), StandardCharsets.UTF_8).trim() : "";
-            String wanted = version == null ? "" : version;
-            if (!stored.startsWith(wanted + " ")) {
-                stored = wanted + " " + System.currentTimeMillis();
-                writeAtomic(marker, stored.getBytes(StandardCharsets.UTF_8));
-            }
-            long since = Long.parseLong(stored.substring(stored.lastIndexOf(' ') + 1));
+            long recent = System.currentTimeMillis() - 120_000L;
             int deleted = 0;
             java.util.Set<String> liveBlobs = new java.util.HashSet<>();
             for (String dir : new String[] { "pending", "descriptors" }) {
@@ -190,7 +184,9 @@ final class KonoCameraSamples {
                     try { descriptor = new JSONObject(new String(readBounded(file, DESCRIPTOR_LIMIT), StandardCharsets.UTF_8)); }
                     catch (Exception broken) { if (file.delete()) deleted++; continue; }
                     // An unused sample's queued upload is dropped too: there is no point syncing it.
-                    boolean keep = file.lastModified() >= since && keepSources.contains(descriptor.optString("sourceHash"));
+                    String key = file.getName().substring(0, file.getName().length() - 5);
+                    boolean keep = keepSources.contains(descriptor.optString("sourceHash"))
+                        && (keepKeys == null || keepKeys.contains(key) || file.lastModified() >= recent);
                     if (!keep) { if (file.delete()) deleted++; continue; }
                     liveBlobs.add(descriptor.optString("mainSHA256"));
                     if (descriptor.has("frameSHA256")) liveBlobs.add(descriptor.optString("frameSHA256"));
@@ -202,7 +198,7 @@ final class KonoCameraSamples {
                 String hash = name.endsWith(".img") ? name.substring(0, name.length() - 4) : name;
                 if (!liveBlobs.contains(hash) && blob.delete()) deleted++;
             }
-            android.util.Log.i("KonoSamples", "prune root=" + root + " since=" + since + " liveBlobs=" + liveBlobs.size()
+            android.util.Log.i("KonoSamples", "prune root=" + root + " keys=" + (keepKeys == null ? -1 : keepKeys.size()) + " liveBlobs=" + liveBlobs.size()
                 + " blobsSeen=" + (blobs == null ? -1 : blobs.length) + " deleted=" + deleted);
             return deleted;
         }

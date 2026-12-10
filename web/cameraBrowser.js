@@ -357,7 +357,17 @@ export function createCameraBrowser({
     frame.addEventListener('error', () => { frame.hidden = true; });
     const art = element('span', 'camera-browser__art');
     art.append(photo,frame);
-    content.append(art, placeholder, name, rating); button.append(content);
+    content.append(art, placeholder, name, rating);
+    // NOMO camera icon (web/assets/camera-icons, from the NOMO 1.8.8 catalog) in the viewer's bottom-right corner.
+    const iconId = /^camera-(\d+)$/.exec(key)?.[1];
+    if (iconId !== undefined) {
+      const badgeBox = element('span', 'camera-browser__badge-box');
+      const badge = element('img', 'camera-browser__badge');
+      badge.alt = ''; badge.decoding = 'async'; badge.src = `./assets/camera-icons/camera-${iconId}.png`;
+      badge.addEventListener('error', () => { badgeBox.hidden = true; });
+      badgeBox.append(badge); content.append(badgeBox);
+    }
+    button.append(content);
     button.addEventListener('click', event => {
       if (Date.now() < suppressClickUntil || popup) { event.preventDefault(); return; }
       void select(cameraFor(key));

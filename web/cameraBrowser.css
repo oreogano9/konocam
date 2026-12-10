@@ -127,6 +127,12 @@
   width:calc(var(--camera-content-height) - 16px);
 }
 .camera-browser__grid:is([data-turn="1"],[data-turn="3"]) .camera-browser__stars {top:24px;right:16px;}
+.camera-browser__badge-box { position:absolute;left:50%;top:50%;width:var(--camera-content-width,100%);height:var(--camera-content-height,100%);transform:translate(-50%,-50%) rotate(var(--camera-content-angle,0deg));transition:transform 280ms ease;pointer-events:none; }
+.camera-browser__grid:is([data-turn="1"],[data-turn="3"]) .camera-browser__badge-box { width:var(--camera-content-height,100%);height:var(--camera-content-width,100%); }
+.camera-browser__badge { position:absolute;right:8px;bottom:8px;width:30px;height:30px;object-fit:contain;opacity:.9;filter:drop-shadow(0 1px 2px #000b); }
+/* Turned this way the frame thumbnail (physical bottom-left), name and stars take three corners: use the
+   physical bottom-right, which is the viewer's top-right here. */
+.camera-browser__grid[data-turn="1"] .camera-browser__badge { bottom:auto;top:8px; }
 .camera-browser__placeholder { position: absolute; inset: 0; display: grid; place-items: center; padding: 20px; font-size: 12px; color: #aaa; text-align: center; }
 .camera-browser__empty { position: absolute; inset: 44px 0 0; display: grid; place-items: center; color: #aaa; font-size: 14px; pointer-events: none; }
 .camera-browser__status { position: absolute; left: 16px; right: 16px; bottom: 12px; margin: 0; padding: 8px; font-size: 13px; background: #000; color: #fff; pointer-events: none; }

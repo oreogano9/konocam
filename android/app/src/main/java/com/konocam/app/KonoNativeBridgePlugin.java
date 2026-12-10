@@ -622,7 +622,8 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
                     if(token!=galleryOrientationToken || !appForeground) {call.resolve(new JSObject().put("cancelled",true));return;}
                     int width=bridge.getWebView().getWidth(),height=bridge.getWebView().getHeight();
                     boolean ready=width>0 && height>0 && (width>height)==landscape;
-                    boolean timedOut=SystemClock.elapsedRealtime()-started>=1200;
+                    // The web side hides the gallery until the turn lands; 800 ms is ample for a real turn.
+                    boolean timedOut=SystemClock.elapsedRealtime()-started>=800;
                     if(!ready && !timedOut) {lifecycleHandler.postDelayed(this,32);return;}
                     if(enabled)getActivity().setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR);
                     call.resolve(new JSObject().put("landscape",width>height).put("confirmed",ready));
@@ -1723,7 +1724,10 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
                 com.getcapacitor.JSArray sources = call.getArray("keepSources");
                 if (sources != null) for (int i = 0; i < sources.length(); i++) keep.add(sources.getString(i));
                 if (keep.isEmpty()) { call.reject("Nothing to keep: refusing to clear all samples"); return; }
-                int deleted = cameraSamples().prune(keep, call.getString("version", ""));
+                com.getcapacitor.JSArray keys = call.getArray("keepKeys");
+                java.util.Set<String> keepKeys = null;
+                if (keys != null) { keepKeys = new java.util.HashSet<>(); for (int i = 0; i < keys.length(); i++) keepKeys.add(keys.getString(i)); }
+                int deleted = cameraSamples().prune(keep, keepKeys);
                 Log.i("KonoSamples", "Pruned " + deleted + " unused sample files, kept sources=" + keep.size());
                 call.resolve(new JSObject().put("deleted", deleted));
             } catch (Exception error) {
@@ -2849,7 +2853,19 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
                 .put("overlaySelections", selections == null ? new JSObject() : selections))
             .put("konoEffects", konoEffects)
             .put("crop", JSONObject.NULL)
+            .put("shotAspect", shotAspect(payload, filterName))
             .put("adjustments", adjustments);
+    }
+
+    // Long/short ratio the photo was shot at: a re-edit passes it on; a capture's requested size is it.
+    // ROMA and INS 70 force their own shape, so they record none.
+    private static Object shotAspect(JSObject payload, String filterName) {
+        if (payload == null) return JSONObject.NULL;
+        double given = payload.optDouble("shotAspect", 0);
+        if (given > 0 && Double.isFinite(given)) return given;
+        if ("camera-25".equals(filterName) || "camera-46".equals(filterName)) return JSONObject.NULL;
+        double w = payload.optDouble("width", 0), h = payload.optDouble("height", 0);
+        return w > 0 && h > 0 ? Math.max(w, h) / Math.min(w, h) : JSONObject.NULL;
     }
 
     private static double effectValue(JSONObject effects, String name) {

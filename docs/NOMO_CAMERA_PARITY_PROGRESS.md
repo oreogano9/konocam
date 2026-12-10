@@ -5,6 +5,11 @@ This is a living checklist. Update evidence, status and verification below as
 work proceeds; do not mark a camera complete just because its assets exist.
 This checklist now includes the beta 39 implementation follow-up.
 
+The Dec 9 audit uses the actual installed NOMO 1.8.8 APK and REA. See the
+local `outputs/nomo-parity-1.8.8/NOMO-1.8.8-PARITY.md` handoff under
+`Jelly Modded phone` for current registry coverage, newly verified special
+camera behavior, and the original drawable/icon extraction manifest.
+
 ## Summary
 
 - Catalog: 53 NOMO cameras. Ektar 100 and Lith Print were removed from the picker;
