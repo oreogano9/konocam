@@ -36,6 +36,9 @@ final class KonoPreviewLook {
         uniform float knee;
         uniform float rainbow;
         uniform float3 filmTint;
+        uniform float fisheyeEta;
+        uniform float fisheyeZoom;
+        uniform float2 viewSize;
 
         float3 cubeAt(float slice, float3 c) {
             float tileX = mod(slice, 8.0);
@@ -44,6 +47,17 @@ final class KonoPreviewLook {
         }
 
         half4 main(float2 p) {
+            // FISHEYE: the photo pass's lens mapping (KonoNomoStages.fisheyeScale), circle on the shorter side.
+            if (fisheyeEta > 0.0) {
+                float side = min(viewSize.x, viewSize.y);
+                float2 d = (p - viewSize * 0.5) / side;
+                float r = length(d);
+                if (r >= 0.5) return half4(0.0, 0.0, 0.0, 1.0);
+                float depth = sqrt(max(0.0, 1.0 - 4.0 * r * r));
+                float bend = sqrt(1.0 - fisheyeEta * fisheyeEta * (1.0 - depth * depth)) - fisheyeEta * depth;
+                float scale = 1.1 * bend / (sqrt(1.0 - fisheyeEta * fisheyeEta) * fisheyeZoom);
+                p = viewSize * 0.5 + d * scale * side;
+            }
             half4 src = content.eval(p);
             float a = src.a;
             float3 s = a > 0.0 ? clamp(float3(src.rgb) / a, 0.0, 1.0) : float3(0.0);
@@ -90,7 +104,7 @@ final class KonoPreviewLook {
 
     /** Builds the effect for a look (null to clear). Same inputs the photo pass gets. */
     @RequiresApi(33)
-    static RenderEffect effect(byte[] lut, float intensity, JSObject effects, JSObject filter) {
+    static Object effect(byte[] lut, float intensity, JSObject effects, JSObject filter) {
         Bitmap atlas = KonoGpuProcessor.lutBitmap(lut); // 256x128, the photo shader's layout
         BitmapShader lutShader = new BitmapShader(atlas, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
         lutShader.setFilterMode(BitmapShader.FILTER_MODE_LINEAR);
@@ -109,12 +123,48 @@ final class KonoPreviewLook {
         shader.setFloatUniform("knee", film.knee);
         shader.setFloatUniform("rainbow", film.originalRainbow ? 1f : 0f);
         shader.setFloatUniform("filmTint", film.red, film.green, film.blue);
-        return RenderEffect.createRuntimeShaderEffect(shader, "content");
+        KonoNomoStages.Effect lens = fisheye(filter);
+        shader.setFloatUniform("fisheyeEta", lens == null ? 0f : lens.a());
+        shader.setFloatUniform("fisheyeZoom", lens == null ? 1f : lens.b());
+        shader.setFloatUniform("viewSize", 1f, 1f);
+        return new Look(shader, lens != null);
+    }
+
+    /** A look's shader; the RenderEffect is made per view, since the fisheye needs the view's size. */
+    @RequiresApi(33)
+    record Look(RuntimeShader shader, boolean needsSize) {}
+
+    private static KonoNomoStages.Effect fisheye(JSObject filter) {
+        org.json.JSONArray stages = filter == null ? null : filter.optJSONArray("filters");
+        for (int i = 0; stages != null && i < stages.length(); i++) {
+            org.json.JSONObject entry = stages.optJSONObject(i);
+            if (entry == null || !entry.optString("type").toLowerCase(java.util.Locale.ROOT).contains("fisheye")) continue;
+            KonoNomoStages.Effect effect = KonoNomoStages.parse(entry, 0, 0);
+            if (effect != null && effect.kind() == KonoNomoStages.FISHEYE) return effect;
+        }
+        return null;
     }
 
     static void apply(View view, Object effect) {
         if (view == null || !supported()) return;
-        view.setRenderEffect((RenderEffect) effect);
+        if (!(effect instanceof Look look)) { view.setRenderEffect(null); view.setTag(R.id.kono_preview_look, null); return; }
+        view.setTag(R.id.kono_preview_look, look);
+        render(view, look);
+        if (look.needsSize() && view.getTag(R.id.kono_preview_look_listener) == null) {
+            // Re-centre the lens when the viewfinder changes size (aspect switch, rotation, expand).
+            View.OnLayoutChangeListener listener = (v, l, t, r, b, ol, ot, or, ob) -> {
+                if (r - l == or - ol && b - t == ob - ot) return;
+                if (v.getTag(R.id.kono_preview_look) instanceof Look current && current.needsSize()) render(v, current);
+            };
+            view.addOnLayoutChangeListener(listener);
+            view.setTag(R.id.kono_preview_look_listener, listener);
+        }
+    }
+
+    @RequiresApi(33)
+    private static void render(View view, Look look) {
+        if (look.needsSize()) look.shader().setFloatUniform("viewSize", Math.max(1, view.getWidth()), Math.max(1, view.getHeight()));
+        view.setRenderEffect(RenderEffect.createRuntimeShaderEffect(look.shader(), "content"));
     }
 
     private static float value(JSObject effects, String key) {

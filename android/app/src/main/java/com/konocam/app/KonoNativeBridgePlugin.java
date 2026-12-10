@@ -2863,7 +2863,7 @@ public class KonoNativeBridgePlugin extends Plugin implements SensorEventListene
         if (payload == null) return JSONObject.NULL;
         double given = payload.optDouble("shotAspect", 0);
         if (given > 0 && Double.isFinite(given)) return given;
-        if ("camera-25".equals(filterName) || "camera-46".equals(filterName)) return JSONObject.NULL;
+        if ("camera-25".equals(filterName) || "camera-46".equals(filterName) || "camera-5".equals(filterName)) return JSONObject.NULL;
         double w = payload.optDouble("width", 0), h = payload.optDouble("height", 0);
         return w > 0 && h > 0 ? Math.max(w, h) / Math.min(w, h) : JSONObject.NULL;
     }

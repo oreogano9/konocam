@@ -4,7 +4,7 @@ import vm from 'node:vm';
 const source = fs.readFileSync(new URL('../web/app.js', import.meta.url), 'utf8');
 const start = source.indexOf('function getFilterOutputSize(');
 const end = source.indexOf('\nfunction fitSizeWithinMax', start);
-const sandbox = { MOBILE_SAVE_MAX_SIDE: 4032, getCameraStackSizingImage: () => null, fitSizeWithinMax: (width,height) => ({width,height}) };
+const sandbox = { MOBILE_SAVE_MAX_SIDE: 4032, isSquareStyle: (f) => f === 'camera-46' || f === 'camera-5', getCameraStackSizingImage: () => null, fitSizeWithinMax: (width,height) => ({width,height}) };
 vm.createContext(sandbox);
 vm.runInContext(source.slice(start,end),sandbox);
 for (const [width,height,limit,side] of [[4032,3024,2800,2800],[3024,4032,2800,2800],[1200,800,2800,1200]]) {
@@ -28,3 +28,5 @@ const store = fs.readFileSync(new URL('../android/app/src/main/java/com/konocam/
 assert.ok(store.includes('id + "-transparent.png"'));
 assert.ok(store.includes('name.startsWith(id + "-")')); // Companion included in deletion.
 console.log('INS 70 square sizing and transparent companion invariants passed.');
+// FISHEYE (camera-5) prints square like INS 70: its lens is a circle.
+assert.deepEqual({...sandbox.getFilterOutputSize('camera-5',4032,3024,2800)},{width:2800,height:2800});

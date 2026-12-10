@@ -339,7 +339,8 @@ final class KonoImageProcessor {
 
         long normalizeStart = now();
         boolean singleUseLab = filter != null && filter.optBoolean("singleUseLab", false);
-        if (filter != null && filter.optInt("id", -1) == 46) {
+        // INS 70 square film and FISHEYE's circular lens print square.
+        if (filter != null && (filter.optInt("id", -1) == 46 || filter.optInt("id", -1) == 5)) {
             requestedWidth = requestedHeight = Math.max(requestedWidth, requestedHeight);
         }
         if (date >= 0 && !singleUseLab && hasNomoName(filter, "XWIDE")) {

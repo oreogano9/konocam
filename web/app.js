@@ -146,6 +146,10 @@ let frameChoice;
 const FRAME_RESTORE_KEY = 'kono-frame-choice-restore';
 const frameAspectCache = new Map(), frameAspectPending = new Map();
 const isFrameArtName = name => /^frame(?:[-_.]|$)/i.test(String(name));
+// Fixed 1:1 styles: INS 70's square film and FISHEYE's circular lens (live view and photo stay square).
+function isSquareStyle(filename) {
+  return filename === "camera-46" || filename === "camera-5";
+}
 function isFramedCamera(filename) {
   const assets = state.filterMap.get(filename)?.overlayAssets ?? {};
   return Boolean(assets.frame?.length || assets.blend?.some(path => isFrameArtName(path.split('/').pop())));
@@ -2133,7 +2137,7 @@ function setViewfinderExpanded(enabled, { remember = true, quiet = state.viewfin
     state.viewfinderExpandedPreferred = Boolean(enabled);
     state.viewfinderQuietPreferred = Boolean(enabled && quiet);
   }
-  document.body.classList.toggle("square-viewfinder", !state.videoMode && lookSelect.value === "camera-46");
+  document.body.classList.toggle("square-viewfinder", !state.videoMode && isSquareStyle(lookSelect.value));
   const expanded = Boolean(enabled && state.cameraActive && !state.cameraGalleryDeferred
     && !state.mobileSettingsOpen);
   const edgeView = expanded && getNativePlatform() === "android" && !state.videoMode && !quickCameraSettings?.isOpen();
@@ -3786,7 +3790,7 @@ function scheduleNativePreviewRectUpdate() {
 
     state.nativePreviewRectInFlight = true;
     document.body.classList.toggle("roma-viewfinder", !state.videoMode && lookSelect.value === "camera-25");
-    document.body.classList.toggle("square-viewfinder", !state.videoMode && lookSelect.value === "camera-46");
+    document.body.classList.toggle("square-viewfinder", !state.videoMode && isSquareStyle(lookSelect.value));
     const previewAspect = getLiveViewAspect();
     const edgeAligned = document.body.classList.contains("edge-viewfinder");
     let previewRect;
@@ -3810,14 +3814,14 @@ function scheduleNativePreviewRectUpdate() {
       cameraShell.style.setProperty("--finder-hit-height", `${full.height}px`);
       previewRect = getViewportRectFromDomRect(box);
       const choice = getStillAspectChoice(lookSelect.value);
-      const label = choice?.[0] ?? (lookSelect.value === "camera-46" ? "1:1" : lookSelect.value === "camera-25" ? "2.39:1" : `${(1/aspect).toFixed(2)}:1`);
+      const label = choice?.[0] ?? (isSquareStyle(lookSelect.value) ? "1:1" : lookSelect.value === "camera-25" ? "2.39:1" : `${(1/aspect).toFixed(2)}:1`);
       viewfinderAspectButton.firstElementChild.textContent = label;
       const frameLocked = Boolean(frameAspectLock());
       viewfinderAspectButton.disabled = !choice || frameLocked || state.quickVideo || doubleExposureAspectLocked();
       viewfinderAspectButton.setAttribute("aria-label", `Photo aspect ratio: ${label}${choice && !frameLocked ? ". Tap to change." : frameLocked ? ". Locked to the frame." : ". Locked by this camera."}`);
     }
     nativeBridge.setPreviewRect({
-      squarePreview: !state.videoMode && lookSelect.value === "camera-46",
+      squarePreview: !state.videoMode && isSquareStyle(lookSelect.value),
       previewAspect,
       edgeAligned,
       videoPreview: state.videoMode,
@@ -5239,7 +5243,7 @@ function handleShutterLongPressAction() {
 }
 
 function getStillAspectChoice(filename) {
-  if (getNativePlatform() !== "android" || filename === "camera-25" || filename === "camera-46") return null;
+  if (getNativePlatform() !== "android" || filename === "camera-25" || isSquareStyle(filename)) return null;
   const frameLock = frameAspectLock(filename);
   if (frameLock) return frameLock;
   return STILL_ASPECTS[state.stillAspectIndex] ?? STILL_ASPECTS[0];
@@ -9397,13 +9401,13 @@ function galleryShotAspect(item) {
   const stored = Number(item?.editRecipe?.shotAspect);
   if (stored > 0) return stored;
   const width = Number(item?.width), height = Number(item?.height), filename = item?.filterFilename;
-  if (!(width > 0 && height > 0) || !filename || filename === "camera-25" || filename === "camera-46" || isFramedCamera(filename)) return null;
+  if (!(width > 0 && height > 0) || !filename || filename === "camera-25" || isSquareStyle(filename) || isFramedCamera(filename)) return null;
   return Math.max(width, height) / Math.min(width, height);
 }
 
 // Re-edits into an unframed style keep the shot's aspect; framed and fixed-shape styles keep their own.
 function shotAspectOutputSize(filename, size, aspect, sourceWidth, sourceHeight) {
-  if (!(aspect > 0) || filename === "camera-25" || filename === "camera-46" || isFramedCamera(filename)) return size;
+  if (!(aspect > 0) || filename === "camera-25" || isSquareStyle(filename) || isFramedCamera(filename)) return size;
   const long = Math.max(size.width, size.height), short = Math.max(1, Math.round(long / aspect));
   return sourceWidth >= sourceHeight ? {width: long, height: short} : {width: short, height: long};
 }
@@ -9641,7 +9645,7 @@ function getFilterOutputSize(filename, sourceWidth, sourceHeight, maxSide) {
     const short = Math.round(long * 0.41841003);
     return sourceWidth > sourceHeight ? { width: long, height: short } : { width: short, height: long };
   }
-  if (filename === "camera-46") {
+  if (isSquareStyle(filename)) {
     const side = grow ? maxSide : Math.min(Math.max(sourceWidth, sourceHeight), maxSide);
     return { width: side, height: side };
   }

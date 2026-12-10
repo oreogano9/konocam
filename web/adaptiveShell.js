@@ -5,7 +5,7 @@ export function adaptiveShellEnabled() {
 const EYEPIECE_SCALE = 2;
 export function compactApertureSize(width, height, filename, requestedAspect) {
   const scale = Math.min(width / 941, height / 1672);
-  const aspect = requestedAspect || (filename === 'camera-46' ? 1 : filename === 'camera-25' ? .42553192 : 2 / 3);
+  const aspect = requestedAspect || (filename === 'camera-46' || filename === 'camera-5' ? 1 : filename === 'camera-25' ? .42553192 : 2 / 3);
   const apertureWidth = 109 * EYEPIECE_SCALE, apertureHeight = 175 * EYEPIECE_SCALE;
   const frameHeight = Math.min(apertureHeight, apertureWidth / .75);
   const h = Math.min(frameHeight, frameHeight * .75 / aspect);

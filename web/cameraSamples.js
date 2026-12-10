@@ -9,7 +9,7 @@ export const sampleKey = id => `kono-camera-sample:${id}`;
 // Chooser sizing must not read the selected shooting camera's loaded overlays.
 export function cameraSampleSize(filename, sourceWidth=1536, sourceHeight=1024) {
   const side=SAMPLE_MAX_SIDE;
-  if(filename==='camera-46')return {width:side,height:side};
+  if(filename==='camera-46'||filename==='camera-5')return {width:side,height:side};
   if(filename==='camera-25')return sourceWidth>sourceHeight
     ? {width:side,height:Math.round(side*.41841003)}
     : {width:Math.round(side*.41841003),height:side};
